@@ -8,6 +8,12 @@ export type Banner = {
   cta: string
   to: string
   images: ProductImageKey[]
+  /**
+   * The shot a phone shows, when it should differ from the desktop lead. Phones
+   * display exactly one image, so this decides the mobile artwork without
+   * reordering the desktop composition.
+   */
+  phone?: ProductImageKey
   gradient: string
 }
 
@@ -49,7 +55,10 @@ export const BANNERS: Banner[] = [
     text: 'Furniture, lighting and kitchenware for every taste.',
     cta: 'Browse home & kitchen',
     to: '/products?category=home',
-    images: ['table-lamp', 'sofa', 'blender'],
+    images: ['sofa', 'table-lamp', 'blender'],
+    // A sofa seen from the front reads as a flat brown block at phone size, so
+    // the lamp stands in for it there while the desktop keeps the sofa leading.
+    phone: 'table-lamp',
     gradient: 'linear-gradient(120deg, #7a4a05 0%, #d98a0b 60%, #f4c26b 100%)',
   },
   {

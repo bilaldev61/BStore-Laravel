@@ -57,12 +57,19 @@ export function BannerSlider() {
                 style={{ background: banner.gradient }}
               >
                 <div className="grid h-full grid-cols-1 content-center items-center gap-3 px-5 pb-12 pt-5 text-white sm:grid-cols-2 sm:gap-6 sm:px-10 sm:py-10 lg:px-16">
-                  <div className="relative z-10 max-w-xl pe-[34%] sm:col-start-1 sm:row-start-1 sm:pe-0">
-                    <p className="mb-2 text-xs font-bold text-white/80 sm:mb-3 sm:text-sm">{banner.eyebrow}</p>
-                    <h2 className="text-base font-black leading-[1.4] min-[400px]:text-lg sm:text-3xl sm:leading-[1.5] lg:text-5xl lg:leading-[1.4]">
-                      {banner.title}
-                    </h2>
-                    <p className="mt-2 text-[13px] leading-6 text-white/85 sm:mt-3 sm:text-base sm:leading-7">{banner.text}</p>
+                  <div className="relative z-10 max-w-xl sm:col-start-1 sm:row-start-1">
+                    {/* The copy reserves the trailing half on phones because that is
+                        where the product sits, and the widest artwork (the ball) paints
+                        almost edge to edge of its own box. The button stays outside the
+                        reserve: it always lands below the product, so it can use the
+                        whole card and never has to wrap. */}
+                    <div className="pe-[44%] sm:pe-0">
+                      <p className="mb-2 text-xs font-bold text-white/80 sm:mb-3 sm:text-sm">{banner.eyebrow}</p>
+                      <h2 className="text-base font-black leading-[1.4] min-[400px]:text-lg sm:text-3xl sm:leading-[1.5] lg:text-5xl lg:leading-[1.4]">
+                        {banner.title}
+                      </h2>
+                      <p className="mt-2 text-[13px] leading-6 text-white/85 sm:mt-3 sm:text-base sm:leading-7">{banner.text}</p>
+                    </div>
                     <Link
                       to={banner.to}
                       tabIndex={active ? 0 : -1}
@@ -72,20 +79,33 @@ export function BannerSlider() {
                       <ArrowRight className="size-4" />
                     </Link>
                   </div>
-                  {/* On phones the slide reads like the artwork it is built on: copy
-                      down the left, the leading shot enlarged in the trailing half. The
-                      image layer leaves the flow there, so it is sized off the card and
-                      stays clear of the pagination dots, while the text reserves only
-                      enough width to keep its lines off the product itself. From sm the
-                      same images return to the grid as the second column, reversed so
-                      the biggest one hugs the trailing edge and the companions step down
-                      to its left. */}
+                  {/* Two separate compositions rather than one set of responsive
+                      utilities, so changing the phone layout can never disturb the
+                      wider screens. Phones show a single enlarged shot in the trailing
+                      half, anchored to the top so the button row stays clear of it. */}
                   <div
-                    className="pointer-events-none absolute inset-y-6 end-[1%] flex w-[44%] items-center justify-center sm:static sm:inset-auto sm:col-start-2 sm:row-start-1 sm:w-auto sm:flex-row-reverse sm:items-center sm:justify-start sm:gap-3 sm:pe-2 lg:pe-6"
+                    className="pointer-events-none absolute end-[2%] top-2 flex h-[56%] w-[44%] items-center justify-center sm:hidden"
                     aria-hidden
                   >
                     <span
-                      className="absolute end-[6%] top-1/2 size-32 -translate-y-1/2 rounded-full bg-white/15 blur-2xl min-[400px]:size-40 sm:size-56 lg:size-72"
+                      className="absolute start-1/2 top-1/2 size-32 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/15 blur-2xl min-[400px]:size-40"
+                      aria-hidden
+                    />
+                    <RemoteImage
+                      src={[imagePath(banner.phone ?? banner.images[0])]}
+                      alt=""
+                      className="relative size-full object-contain p-1 drop-shadow-[0_22px_26px_rgba(0,0,0,0.35)]"
+                    />
+                  </div>
+                  {/* From sm up this is the composition the store has always shipped:
+                      the group centred in the second column, largest shot first, the
+                      companions stepping down to its right. */}
+                  <div
+                    className="pointer-events-none relative hidden items-center justify-center gap-3 sm:col-start-2 sm:row-start-1 sm:flex"
+                    aria-hidden
+                  >
+                    <span
+                      className="absolute start-1/2 top-1/2 size-56 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/15 blur-2xl lg:size-72"
                       aria-hidden
                     />
                     {banner.images.map((key, imageIndex) => (
@@ -95,9 +115,9 @@ export function BannerSlider() {
                         alt=""
                         className={`relative object-contain drop-shadow-[0_22px_26px_rgba(0,0,0,0.35)] ${
                           imageIndex === 0
-                            ? 'size-full p-1 sm:size-40 lg:size-64'
+                            ? 'size-40 lg:size-64'
                             : imageIndex === 1
-                              ? 'hidden sm:block sm:size-28 lg:size-40'
+                              ? 'size-28 lg:size-40'
                               : 'hidden lg:block lg:size-40'
                         }`}
                       />
