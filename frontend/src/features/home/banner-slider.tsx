@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { RemoteImage } from '../../components/ui/remote-image'
@@ -41,7 +41,7 @@ export function BannerSlider() {
       }}
     >
       <div className="relative overflow-hidden rounded-2xl shadow-[var(--shadow-lg)] sm:rounded-3xl">
-        <div className="grid sm:min-h-[22rem] lg:min-h-[26rem]">
+        <div className="grid min-h-[18rem] sm:min-h-[22rem] lg:min-h-[26rem]">
           {BANNERS.map((banner, position) => {
             const active = position === index
             return (
@@ -57,31 +57,47 @@ export function BannerSlider() {
                 style={{ background: banner.gradient }}
               >
                 <div className="grid h-full grid-cols-1 content-center items-center gap-3 px-5 pb-12 pt-5 text-white sm:grid-cols-2 sm:gap-6 sm:px-10 sm:py-10 lg:px-16">
-                  <div className="relative z-10 max-w-xl sm:col-start-1 sm:row-start-1">
+                  <div className="relative z-10 max-w-xl pe-[34%] sm:col-start-1 sm:row-start-1 sm:pe-0">
                     <p className="mb-2 text-xs font-bold text-white/80 sm:mb-3 sm:text-sm">{banner.eyebrow}</p>
-                    <h2 className="text-xl font-black leading-[1.6] min-[400px]:text-2xl sm:text-3xl sm:leading-[1.5] lg:text-5xl lg:leading-[1.4]">
+                    <h2 className="text-base font-black leading-[1.4] min-[400px]:text-lg sm:text-3xl sm:leading-[1.5] lg:text-5xl lg:leading-[1.4]">
                       {banner.title}
                     </h2>
-                    <p className="mt-2 text-sm leading-7 text-white/85 sm:mt-3 sm:text-base">{banner.text}</p>
+                    <p className="mt-2 text-[13px] leading-6 text-white/85 sm:mt-3 sm:text-base sm:leading-7">{banner.text}</p>
                     <Link
                       to={banner.to}
                       tabIndex={active ? 0 : -1}
-                      className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-white px-6 text-sm font-bold text-slate-900 transition hover:bg-white/90 min-[400px]:w-auto sm:mt-6"
+                      className="mt-4 inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-bold text-slate-900 transition hover:bg-white/90 min-[400px]:px-6 sm:mt-6"
                     >
                       {banner.cta}
+                      <ArrowRight className="size-4" />
                     </Link>
                   </div>
-                  <div className="pointer-events-none order-first flex items-end justify-center gap-2 sm:order-none sm:col-start-2 sm:row-start-1 sm:items-center sm:gap-3" aria-hidden>
+                  {/* On phones the slide reads like the artwork it is built on: copy
+                      down the left, the leading shot enlarged in the trailing half. The
+                      image layer leaves the flow there, so it is sized off the card and
+                      stays clear of the pagination dots, while the text reserves only
+                      enough width to keep its lines off the product itself. From sm the
+                      same images return to the grid as the second column, reversed so
+                      the biggest one hugs the trailing edge and the companions step down
+                      to its left. */}
+                  <div
+                    className="pointer-events-none absolute inset-y-6 end-[1%] flex w-[44%] items-center justify-center sm:static sm:inset-auto sm:col-start-2 sm:row-start-1 sm:w-auto sm:flex-row-reverse sm:items-center sm:justify-start sm:gap-3 sm:pe-2 lg:pe-6"
+                    aria-hidden
+                  >
+                    <span
+                      className="absolute end-[6%] top-1/2 size-32 -translate-y-1/2 rounded-full bg-white/15 blur-2xl min-[400px]:size-40 sm:size-56 lg:size-72"
+                      aria-hidden
+                    />
                     {banner.images.map((key, imageIndex) => (
                       <RemoteImage
                         key={key}
                         src={[imagePath(key)]}
                         alt=""
-                        className={`object-contain drop-shadow-[0_22px_26px_rgba(0,0,0,0.35)] ${
+                        className={`relative object-contain drop-shadow-[0_22px_26px_rgba(0,0,0,0.35)] ${
                           imageIndex === 0
-                            ? 'size-28 min-[400px]:size-32 sm:size-40 lg:size-64'
+                            ? 'size-full p-1 sm:size-40 lg:size-64'
                             : imageIndex === 1
-                              ? 'size-20 min-[400px]:size-24 sm:size-28 lg:size-40'
+                              ? 'hidden sm:block sm:size-28 lg:size-40'
                               : 'hidden lg:block lg:size-40'
                         }`}
                       />

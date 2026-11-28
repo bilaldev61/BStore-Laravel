@@ -49,7 +49,7 @@ export const BANNERS: Banner[] = [
     text: 'Furniture, lighting and kitchenware for every taste.',
     cta: 'Browse home & kitchen',
     to: '/products?category=home',
-    images: ['sofa', 'table-lamp', 'blender'],
+    images: ['table-lamp', 'sofa', 'blender'],
     gradient: 'linear-gradient(120deg, #7a4a05 0%, #d98a0b 60%, #f4c26b 100%)',
   },
   {
