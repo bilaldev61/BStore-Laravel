@@ -1,0 +1,21 @@
+node_modules/
+/backend/vendor/
+frontend/dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+
+# Local database - regenerate with `php artisan migrate --seed`
+/backend/database/database.sqlite
+/backend/database/*.sqlite-journal
+
+# Editor / tooling scratch
+.vscode/*
+!.vscode/settings.json
+.idea/
+.qoder_screenshot*
+*.cache

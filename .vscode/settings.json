@@ -1,0 +1,6 @@
+{
+    // Tailwind v4 at-rules (@theme, @custom-variant, @apply) are unknown to the
+    // built-in CSS validator; ignore them so src/index.css renders no false errors.
+    "css.lint.unknownAtRules": "ignore",
+    "scss.lint.unknownAtRules": "ignore"
+}

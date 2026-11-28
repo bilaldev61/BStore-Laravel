@@ -1,0 +1,28 @@
+# Normalize line endings in the repository itself, so a clone looks the same on
+# Windows and Linux regardless of each contributor's core.autocrlf setting.
+* text=auto eol=lf
+
+# Media and archives are not text: never diff them, never convert them.
+*.webp binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.avif binary
+*.zip binary
+*.gz binary
+*.pdf binary
+
+# Keep the vendor lockfiles and generated JSON out of blame noise.
+package-lock.json -diff
+composer.lock -diff
+
+*.blade.php diff=html
+*.css diff=css
+*.html diff=html
+*.md diff=markdown
+*.php diff=php
+
+/.github export-ignore
+CHANGELOG.md export-ignore

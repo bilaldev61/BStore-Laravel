@@ -1,0 +1,3 @@
+# Panel-uploaded category tiles are written here as <slug>.webp by
+# AdminWebCategoryController. This placeholder keeps the directory in git so a fresh
+# clone can upload into it without creating the path first.
