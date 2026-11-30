@@ -20,6 +20,7 @@ use App\Http\Controllers\Admin\Web\AdminWebCustomerController;
 use App\Http\Controllers\Admin\Web\AdminWebDashboardController;
 use App\Http\Controllers\Admin\Web\AdminWebDeliveryController;
 use App\Http\Controllers\Admin\Web\AdminWebInventoryController;
+use App\Http\Controllers\Admin\Web\AdminWebNotificationController;
 use App\Http\Controllers\Admin\Web\AdminWebOrderController;
 use App\Http\Controllers\Admin\Web\AdminWebProductController;
 use App\Http\Controllers\Admin\Web\AdminWebReturnController;
@@ -69,6 +70,11 @@ Route::prefix('admin')->name('admin.')->group(function () {
         // Buyer cancellation requests: staff approve (cancel + queue refund) or reject.
         Route::patch('/orders/{order}/cancellation/approve', [AdminWebOrderController::class, 'approveCancellation'])->name('orders.cancellation.approve');
         Route::patch('/orders/{order}/cancellation/reject', [AdminWebOrderController::class, 'rejectCancellation'])->name('orders.cancellation.reject');
+
+        // Bell feed: both tiers poll it, and the payload drops anything the role
+        // cannot open (see AdminNotificationService::summary()).
+        Route::get('/notifications', [AdminWebNotificationController::class, 'index'])->name('notifications');
+        Route::post('/notifications/seen', [AdminWebNotificationController::class, 'seen'])->name('notifications.seen');
 
         Route::middleware('admin.super')->group(function () {
             // Dashboard: figures plus the hourly / daily / monthly revenue series.

@@ -829,16 +829,11 @@
             background: var(--admin-surface-2);
         }
 
-        .notif-icon-wrapper {
-            position: relative;
-            width: 36px;
-            height: 36px;
-            flex-shrink: 0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            user-select: none;
-            -webkit-user-drag: none;
+        /* A paid order the viewer already acknowledged stays on the list and dims.
+           The badge answers "what is new"; the list has to keep answering "did it
+           arrive at all", otherwise opening the bell deletes its own evidence. */
+        .notification-item.notif-read {
+            opacity: 0.62;
         }
 
         .notif-icon {
@@ -851,49 +846,19 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            transition: transform 0.2s;
         }
 
-        .notif-icon-wrapper:active .notif-icon {
-            transform: scale(0.9);
+        /* The success palette above is the paid-order tone. The feed's other two
+           kinds get a class instead of an inline style, which is what lets the
+           server-rendered row and the poller's row be built from one field. */
+        .notif-icon-danger {
+            background: var(--admin-danger-soft);
+            color: var(--admin-danger);
         }
 
-        .progress-ring {
-            position: absolute;
-            top: -2px;
-            left: -2px;
-            width: 40px;
-            height: 40px;
-            transform: rotate(-90deg);
-            pointer-events: none;
-        }
-
-        .progress-ring__circle {
-            stroke: var(--admin-primary);
-            stroke-width: 2.5;
-            fill: transparent;
-            stroke-dasharray: 113.1;
-            /* 2 * PI * 18 */
-            stroke-dashoffset: 113.1;
-            transition: none;
-        }
-
-        .notif-icon-wrapper.pressing .progress-ring__circle {
-            transition: stroke-dashoffset 3s linear;
-            /* Hold for 3 seconds */
-            stroke-dashoffset: 0;
-        }
-
-        .notif-icon .icon-close {
-            display: none !important;
-        }
-
-        .notif-icon-wrapper.pressing .notif-icon .icon-arrow {
-            display: none !important;
-        }
-
-        .notif-icon-wrapper.pressing .notif-icon .icon-close {
-            display: block !important;
+        .notif-icon-info {
+            background: var(--admin-info-soft);
+            color: var(--admin-info);
         }
 
         .notif-content p {
@@ -1039,6 +1004,67 @@
                 display: none;
             }
         }
+
+        /* A paid order that lands while the panel is already open. The badge can only
+           say that something happened; this says what, without a reload. */
+        .notif-toast {
+            position: fixed;
+            right: 24px;
+            bottom: 24px;
+            z-index: 2100;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            max-width: 340px;
+            padding: 12px 16px;
+            background: var(--admin-white);
+            border: 1px solid var(--admin-line);
+            border-left: 3px solid var(--admin-success);
+            border-radius: 12px;
+            box-shadow: 0 12px 30px rgba(2, 6, 23, 0.16);
+            color: var(--admin-dark);
+            font-size: 13px;
+            line-height: 1.45;
+            text-decoration: none;
+            opacity: 0;
+            transform: translateY(12px);
+            transition: opacity 0.25s ease, transform 0.25s ease;
+        }
+
+        .notif-toast.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .notif-toast-dot {
+            width: 8px;
+            height: 8px;
+            flex-shrink: 0;
+            border-radius: 50%;
+            background: var(--admin-success);
+            box-shadow: 0 0 0 4px var(--admin-success-soft);
+        }
+
+        .notif-toast-copy strong {
+            display: block;
+            font-weight: 700;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .notif-toast {
+                transition: none;
+                transform: none;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .notif-toast {
+                left: 12px;
+                right: 12px;
+                bottom: 12px;
+                max-width: none;
+            }
+        }
     </style>
     @yield('styles')
 </head>
@@ -1047,7 +1073,10 @@
 
     <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
-            <a href="{{ route('admin.dashboard') }}" class="logo-area">{{ site_name() }}</a>
+            {{-- Mirrors the panel root route: the dashboard is super-admin only, so a
+                 staff member clicking the logo must land on products instead of being
+                 bounced back with "that area is not available for your role". --}}
+            <a href="{{ Auth::user()->isAdmin() ? route('admin.dashboard') : route('admin.products') }}" class="logo-area">{{ site_name() }}</a>
             <button class="toggle-btn" id="sidebar-toggle">
                 <svg id="toggle-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1304,32 +1333,41 @@
                 </div>
                 <div class="notif-section">
                     @php
-                    // Marketplace orders belong to the platform rather than to one
-                    // administrator, so these counters are deliberately global.
-                    // Open buyer cancellation requests; shown in the same bell as paid orders.
-                    $cancelledOrders = \App\Models\Order::with('user:id,name')
-                    ->whereNotNull('cancellation_requested_at')
-                    ->where('status', '!=', \App\Enums\OrderStatus::Cancelled)
-                    ->latest('cancellation_requested_at')->take(5)->get();
-                    $cancelledCount = \App\Models\Order::whereNotNull('cancellation_requested_at')
-                    ->where('status', '!=', \App\Enums\OrderStatus::Cancelled)->count();
+                    // One source for both renderings: the layout draws this array on load and
+                    // admin.notifications hands the browser the identical shape, so the poller
+                    // needs no second copy of this markup to keep in sync.
+                    // Paid orders are counted since this viewer last opened the bell; open
+                    // tasks (cancellations, enquiries) badge until somebody resolves them.
+                    // The list keeps a day of paid orders either way and dims the rows this
+                    // viewer has already acked, so an opened bell still proves arrival.
+                    $notifications = app(\App\Services\AdminNotificationService::class)->summary(Auth::user());
+                    $bellCount = $notifications['badge'];
 
-                    // There is no "completed" status here; a paid order is the success case.
-                    $newOrders = \App\Models\Order::with('user')
-                    ->where('payment_status', \App\Enums\PaymentStatus::Paid)
-                    ->latest('id')->take(5)->get();
-                    $newOrdersCount = \App\Models\Order::where('payment_status', \App\Enums\PaymentStatus::Paid)->count();
-
-                    // New (unanswered) contact-form enquiries, surfaced in the same bell.
-                    $contactMessages = \App\Models\ContactMessage::where('status', \App\Enums\ContactMessageStatus::New)
-                    ->latest('id')->take(5)->get();
-                    $contactCount = \App\Models\ContactMessage::where('status', \App\Enums\ContactMessageStatus::New)->count();
-
-                    $bellCount = $newOrdersCount + $cancelledCount + $contactCount;
+                    // Icon shapes keyed by the kind the service assigns. The rows below
+                    // inline them and the poller clones them from the template further
+                    // down, so the panel has one list of shapes rather than two.
+                    $notifIcon = [
+                    'order' => '<polyline points="20 6 9 17 4 12"></polyline>',
+                    'cancel' => '<line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>',
+                    'mail' => '<rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>',
+                    ];
+                    $notifItems = array_merge(...array_column($notifications['groups'], 'items'));
                     @endphp
                     <div class="notif-row" style="display: flex; gap: 15px;">
                         {{-- Order Notification (Bell) --}}
                         <div class="notification-dropdown">
+                            {{-- Template content is never rendered: it exists so the poller
+                                 can clone real SVG nodes instead of parsing a markup string
+                                 it kept its own copy of. --}}
+                            <template id="notifIconTemplates">
+                                @foreach($notifIcon as $kind => $paths)
+                                <svg data-kind="{{ $kind }}" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                                    stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
+                                    stroke-linejoin="round">{!! $paths !!}</svg>
+                                @endforeach
+                            </template>
                             <button class="bell-btn" id="bellToggle" title="Notifications">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                     stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1350,63 +1388,20 @@
                                     <span id="orderHeaderCount">{{ $bellCount }} New</span>
                                 </div>
                                 <div class="bell-menu-body" id="orderNotifList">
-                                    @foreach($contactMessages as $message)
-                                    <a href="{{ route('admin.contact-messages') }}" class="notification-item">
-                                        <div class="notif-icon"
-                                            style="background: var(--admin-info-soft, #e8f1ff); color: var(--admin-info-ink, #1d4ed8);">
+                                    @forelse($notifItems as $item)
+                                    <a href="{{ $item['href'] }}" class="notification-item{{ $item['unread'] ? '' : ' notif-read' }}">
+                                        <div class="notif-icon{{ $item['tone'] === 'success' ? '' : ' notif-icon-' . $item['tone'] }}">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
                                                 stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
-                                                stroke-linejoin="round">
-                                                <rect x="2" y="4" width="20" height="16" rx="2"></rect>
-                                                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
-                                            </svg>
+                                                stroke-linejoin="round">{!! $notifIcon[$item['kind']] !!}</svg>
                                         </div>
                                         <div class="notif-content">
-                                            <p>New message from <strong>{{ $message->name }}</strong>:
-                                                {{ $message->subject ?: Str::limit($message->message, 40) }}
-                                            </p>
-                                            <span>{{ $message->created_at->diffForHumans() }}</span>
-                                        </div>
-                                    </a>
-                                    @endforeach
-                                    @foreach($cancelledOrders as $order)
-                                    <a href="{{ route('admin.orders', ['cancel' => 'requested']) }}" class="notification-item">
-                                        <div class="notif-icon" style="background: var(--admin-danger-soft); color: var(--admin-danger);">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
-                                                stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
-                                                stroke-linejoin="round">
-                                                <line x1="18" y1="6" x2="6" y2="18"></line>
-                                                <line x1="6" y1="6" x2="18" y2="18"></line>
-                                            </svg>
-                                        </div>
-                                        <div class="notif-content">
-                                            <p>Order <strong>#{{ $order->id }}</strong> cancellation requested by
-                                                {{ $order->user->name ?? 'Guest' }}.
-                                            </p>
-                                            <span>{{ $order->cancellation_requested_at?->diffForHumans() }}</span>
-                                        </div>
-                                    </a>
-                                    @endforeach
-                                    @forelse($newOrders as $order)
-                                    <a href="{{ route('admin.orders') }}" class="notification-item">
-                                        <div class="notif-icon">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none"
-                                                stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
-                                                stroke-linejoin="round">
-                                                <polyline points="20 6 9 17 4 12"></polyline>
-                                            </svg>
-                                        </div>
-                                        <div class="notif-content">
-                                            <p>Order <strong>#{{ $order->id }}</strong> paid by
-                                                {{ $order->user->name ?? 'Guest' }}.
-                                            </p>
-                                            <span>{{ $order->created_at->diffForHumans() }}</span>
+                                            <p><strong>{{ $item['title'] }}</strong> {{ $item['body'] }}</p>
+                                            <span>{{ $item['time'] }}</span>
                                         </div>
                                     </a>
                                     @empty
-                                    @if($cancelledOrders->isEmpty() && $contactMessages->isEmpty())
                                     <div class="no-notif">No new notifications.</div>
-                                    @endif
                                     @endforelse
                                 </div>
                             </div>
@@ -1694,7 +1689,7 @@
         }
 
         function positionFlyout() {
-            if (!settingsFlyout) return;
+            if (!settingsFlyout || !settingsToggle) return;
             const rect = settingsToggle.getBoundingClientRect();
             // Position the flyout vertically centered relative to the settings icon
             let top = rect.top;
@@ -1715,26 +1710,33 @@
             }
         }
 
-        settingsToggle.addEventListener('click', (e) => {
-            e.preventDefault();
+        // Operations staff have no Settings entry at all: the sidebar block that
+        // holds #settings-toggle is super-admin only. Every hook below has to
+        // tolerate that absence, because a null dereference here aborted this
+        // whole script block and silently killed the profile menu, the bell and
+        // the sign-out flow for every staff account.
+        if (settingsToggle && settingsDropdown) {
+            settingsToggle.addEventListener('click', (e) => {
+                e.preventDefault();
 
-            // If sidebar is collapsed, show flyout popup
-            if (sidebar.classList.contains('collapsed')) {
-                createSettingsFlyout();
-                positionFlyout();
-                settingsFlyout.classList.toggle('active');
-                return;
-            }
+                // If sidebar is collapsed, show flyout popup
+                if (sidebar.classList.contains('collapsed')) {
+                    createSettingsFlyout();
+                    positionFlyout();
+                    settingsFlyout.classList.toggle('active');
+                    return;
+                }
 
-            // Normal expanded sidebar: toggle dropdown
-            settingsDropdown.classList.toggle('active');
-            settingsToggle.classList.toggle('dropdown-open');
-        });
+                // Normal expanded sidebar: toggle dropdown
+                settingsDropdown.classList.toggle('active');
+                settingsToggle.classList.toggle('dropdown-open');
+            });
+        }
 
         // Close flyout when clicking outside
         document.addEventListener('click', (e) => {
             if (settingsFlyout && settingsFlyout.classList.contains('active')) {
-                if (!settingsFlyout.contains(e.target) && !settingsToggle.contains(e.target)) {
+                if (!settingsFlyout.contains(e.target) && (!settingsToggle || !settingsToggle.contains(e.target))) {
                     closeSettingsFlyout();
                 }
             }
@@ -1793,310 +1795,194 @@
             });
         }
 
-        // --- Real-time Push Notifications (SSE) ---
-        let dismissTimer = null;
-        let currentDismissId = null;
+        // --- Bell feed polling ---
+        // Real-time push needs a notifications module the marketplace does not ship
+        // yet, so the bell asks its own endpoint instead. That endpoint answers with
+        // the same array the layout rendered a few lines above, which is why a bell row
+        // has one definition here. The block this replaces kept a second, JavaScript
+        // only copy: it built markup for delivery / stock / return dropdowns the panel
+        // never renders, fed by an EventSource pointed at "#" and switched off by an
+        // early return, so the bell could not move after the page had loaded.
+        const NOTIF_FEED = '{{ route("admin.notifications") }}';
+        const NOTIF_SEEN = '{{ route("admin.notifications.seen") }}';
+        const NOTIF_CSRF = '{{ csrf_token() }}';
+        const NOTIF_POLL_MS = 20000;
 
-        function startNotifDismiss(e, id) {
-            e.preventDefault();
-            currentDismissId = id;
-            const wrapper = e.currentTarget;
-            wrapper.classList.add('pressing');
+        const orderBadge = document.getElementById('orderBadge');
+        const orderHeaderCount = document.getElementById('orderHeaderCount');
+        const orderNotifList = document.getElementById('orderNotifList');
 
-            dismissTimer = setTimeout(() => {
-                executeDismiss(id, wrapper);
-            }, 2800); // Trigger slightly before 3s to ensure it fires before release
+        // Shapes come from the template beside the bell, so the panel holds one list
+        // of SVGs instead of a PHP copy plus a JavaScript copy that could drift. A
+        // template's children live in their own fragment, hence .content here.
+        const NOTIF_ICONS = {};
+        const notifIconTemplates = document.getElementById('notifIconTemplates');
+        if (notifIconTemplates) {
+            notifIconTemplates.content.querySelectorAll('svg').forEach((svg) => {
+                NOTIF_ICONS[svg.dataset.kind] = svg;
+            });
         }
 
-        function stopNotifDismiss() {
-            clearTimeout(dismissTimer);
-            const wrappers = document.querySelectorAll('.notif-icon-wrapper.pressing');
-            wrappers.forEach(w => w.classList.remove('pressing'));
+        const flattenNotif = (payload) => {
+            const rows = [];
+            Object.keys(payload.groups || {}).forEach((key) => {
+                (payload.groups[key].items || []).forEach((item) => rows.push(item));
+            });
+            return rows;
+        };
+
+        const emptyNotif = (message) => {
+            const empty = document.createElement('div');
+            empty.className = 'no-notif';
+            empty.textContent = message;
+            return empty;
+        };
+
+        // Order numbers, buyer names and enquiry subjects are all input somebody
+        // else typed, so every string goes through textContent and the only nodes
+        // appended are clones of the layout's own SVGs. Only the app's route() href
+        // is assigned directly.
+        function buildNotifRow(item) {
+            const link = document.createElement('a');
+            link.className = 'notification-item' + (item.unread ? '' : ' notif-read');
+            link.href = item.href;
+
+            const icon = document.createElement('div');
+            icon.className = 'notif-icon' + (item.tone === 'success' ? '' : ' notif-icon-' + item.tone);
+            if (NOTIF_ICONS[item.kind]) icon.appendChild(NOTIF_ICONS[item.kind].cloneNode(true));
+
+            const content = document.createElement('div');
+            content.className = 'notif-content';
+            const line = document.createElement('p');
+            const title = document.createElement('strong');
+            title.textContent = item.title;
+            line.appendChild(title);
+            line.appendChild(document.createTextNode(' ' + item.body));
+            const time = document.createElement('span');
+            time.textContent = item.time;
+            content.append(line, time);
+
+            link.append(icon, content);
+            return link;
         }
 
-        async function executeDismiss(id, wrapper) {
-            if (wrapper) wrapper.classList.remove('pressing');
-            clearTimeout(dismissTimer);
+        function renderBell(payload) {
+            if (!orderNotifList) return;
 
-            try {
-                // Dismissing needs a notifications store this marketplace does not have
-                // yet. No dropdown renders a dismissible item today, so the request
-                // stays parked here until that module lands.
-                const url = '#';
-                const response = await fetch(url, {
-                    method: 'PATCH',
-                    headers: {
-                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
-                        'Content-Type': 'application/json',
-                        'Accept': 'application/json'
-                    }
-                });
-                const result = await response.json();
-                if (result.success) {
-                    const item = document.getElementById(`notif-${id}`);
-                    if (item) {
-                        item.style.opacity = '0';
-                        item.style.transform = 'translateX(100px)';
-                        item.style.maxHeight = '0';
-                        item.style.paddingTop = '0';
-                        item.style.paddingBottom = '0';
-                        item.style.borderBottom = '0';
-                        item.style.margin = '0';
+            const count = payload.badge || 0;
+            if (orderBadge) {
+                // Same 99+ ceiling as the server-rendered badge.
+                orderBadge.textContent = count > 99 ? '99+' : count;
+                orderBadge.style.display = count > 0 ? 'flex' : 'none';
+            }
+            if (orderHeaderCount) orderHeaderCount.textContent = count + ' New';
 
-                        setTimeout(() => {
-                            item.remove();
-                            // Update counts
-                            const delBadge = document.getElementById('deliveryBadge');
-                            const stockBadge = document.getElementById('stockBadge');
-
-                            // Check which list the item belongs to
-                            const isDelivery = wrapper.closest('#deliveryNotifList');
-                            const isStock = wrapper.closest('#stockNotifList');
-
-                            if (isDelivery) {
-                                const count = parseInt(delBadge.innerText) - 1;
-                                if (count > 0) {
-                                    delBadge.innerText = count;
-                                    document.getElementById('deliveryHeaderCount').innerText = count + ' New';
-                                } else {
-                                    delBadge.style.display = 'none';
-                                    document.getElementById('deliveryHeaderCount').innerText = '0 New';
-                                    document.getElementById('deliveryNotifList').innerHTML = '<div class="no-notif">No new applications.</div>';
-                                }
-                            } else if (isStock) {
-                                const count = parseInt(stockBadge.innerText) - 1;
-                                if (count > 0) {
-                                    stockBadge.innerText = count;
-                                    document.getElementById('stockHeaderCount').innerText = count + ' New';
-                                } else {
-                                    stockBadge.style.display = 'none';
-                                    document.getElementById('stockHeaderCount').innerText = '0 New';
-                                    document.getElementById('stockNotifList').innerHTML = '<div class="no-notif">No out of stock alerts.</div>';
-                                }
-                            } else if (wrapper.closest('#returnNotifList')) {
-                                const returnBadge = document.getElementById('returnBadge');
-                                const count = parseInt(returnBadge.innerText) - 1;
-                                if (count > 0) {
-                                    returnBadge.innerText = count;
-                                    document.getElementById('returnHeaderCount').innerText = count + ' New';
-                                } else {
-                                    returnBadge.style.display = 'none';
-                                    document.getElementById('returnHeaderCount').innerText = '0 New';
-                                    document.getElementById('returnNotifList').innerHTML = '<div class="no-notif">No new return requests.</div>';
-                                }
-                            }
-                        }, 300);
-                    }
-                }
-            } catch (error) {
-                console.error("Failed to dismiss notification:", error);
+            const rows = flattenNotif(payload);
+            if (rows.length) {
+                orderNotifList.replaceChildren(...rows.map(buildNotifRow));
+            } else {
+                orderNotifList.replaceChildren(emptyNotif('No new notifications.'));
             }
         }
 
-        function startNotificationStreaming() {
-            // Real-time push is switched off: it needs a notifications module the
-            // marketplace does not ship yet. Bell dropdowns still render their
-            // server-side counts.
-            return;
+        // Toast the events, never the backlog: the first poll only records where the
+        // feed stands, so opening the panel cannot bury the screen in cards.
+        let paidCountBaseline = null;
 
-            const eventSource = new EventSource("#");
+        function notifyToast(item) {
+            const toast = document.createElement('a');
+            toast.className = 'notif-toast';
+            toast.href = item.href;
 
-            eventSource.addEventListener('update', (event) => {
-                const data = JSON.parse(event.data);
+            const dot = document.createElement('span');
+            dot.className = 'notif-toast-dot';
 
-                // 1. Update Order Notifications
-                const orderBadge = document.getElementById('orderBadge');
-                const orderHeaderCount = document.getElementById('orderHeaderCount');
-                const orderNotifList = document.getElementById('orderNotifList');
+            const copy = document.createElement('span');
+            copy.className = 'notif-toast-copy';
+            const title = document.createElement('strong');
+            title.textContent = item.title;
+            copy.appendChild(title);
+            copy.appendChild(document.createTextNode(item.body));
 
-                if (data.orders && data.orders.count !== undefined) {
-                    if (data.orders.count > 0) {
-                        // Same "99+" rule as the server-rendered badge, so a live
-                        // push cannot jump the count out of the pill.
-                        orderBadge.innerText = data.orders.count > 99 ? '99+' : data.orders.count;
-                        orderBadge.style.display = 'flex';
-                        orderHeaderCount.innerText = data.orders.count + ' Successful';
-                    } else {
-                        orderBadge.style.display = 'none';
-                        orderHeaderCount.innerText = '0 Successful';
-                    }
+            toast.append(dot, copy);
+            document.body.appendChild(toast);
 
-                    if (data.orders.items && data.orders.items.length > 0) {
-                        let html = '';
-                        data.orders.items.forEach(order => {
-                            html += `
-                                <a href="{{ route('admin.orders') }}" class="notification-item">
-                                    <div class="notif-icon">
-                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                                    </div>
-                                    <div class="notif-content">
-                                        <p>Order <strong>#${order.id}</strong> paid by ${order.customer}.</p>
-                                        <span>${order.time}</span>
-                                    </div>
-                                </a>
-                            `;
-                        });
-                        html += `<a href="{{ route('admin.orders', ['status' => 'completed']) }}" class="view-all-link" style="display: block; text-align: center; padding: 10px; font-size: 12px; color: var(--admin-success); text-decoration: none; font-weight: 600; border-top: 1px solid var(--admin-line);">View All Orders</a>`;
-                        orderNotifList.innerHTML = html;
-                    } else {
-                        orderNotifList.innerHTML = '<div class="no-notif">No new notifications.</div>';
-                    }
-                }
-
-                // 2. Update Delivery Partner Notifications
-                const deliveryBadge = document.getElementById('deliveryBadge');
-                const deliveryHeaderCount = document.getElementById('deliveryHeaderCount');
-                const deliveryNotifList = document.getElementById('deliveryNotifList');
-
-                if (deliveryBadge && data.delivery && data.delivery.count !== undefined) {
-                    if (data.delivery.count > 0) {
-                        deliveryBadge.innerText = data.delivery.count;
-                        deliveryBadge.style.display = 'flex';
-                        deliveryHeaderCount.innerText = data.delivery.count + ' New';
-                    } else {
-                        deliveryBadge.style.display = 'none';
-                        deliveryHeaderCount.innerText = '0 New';
-                    }
-
-                    if (data.delivery.items && data.delivery.items.length > 0) {
-                        let html = '';
-                        data.delivery.items.forEach(notif => {
-                            html += `
-                                <div class="notification-item" id="notif-${notif.id}">
-                                    <div class="notif-icon-wrapper" 
-                                         onmousedown="startNotifDismiss(event, '${notif.id}')" 
-                                         onmouseup="stopNotifDismiss()" 
-                                         onmouseleave="stopNotifDismiss()"
-                                         ontouchstart="startNotifDismiss(event, '${notif.id}')"
-                                         ontouchend="stopNotifDismiss()">
-                                        <svg class="progress-ring">
-                                            <circle class="progress-ring__circle" r="18" cx="20" cy="20"/>
-                                        </svg>
-                                        <div class="notif-icon" style="background: var(--admin-primary-soft); color: var(--admin-primary);">
-                                            <svg class="icon-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>
-                                            <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                                        </div>
-                                    </div>
-                                    <a href="{{ route('admin.delivery') }}" class="notif-content" style="text-decoration: none; flex: 1;">
-                                        <p><strong>${notif.name}</strong> applied as a partner.</p>
-                                        <span>${notif.time}</span>
-                                    </a>
-                                </div>
-                            `;
-                        });
-                        html += `<a href="{{ route('admin.delivery') }}" class="view-all-link" style="display: block; text-align: center; padding: 10px; font-size: 12px; color: var(--admin-primary); text-decoration: none; font-weight: 600; border-top: 1px solid var(--admin-line);">View All Applications</a>`;
-                        deliveryNotifList.innerHTML = html;
-                    } else {
-                        deliveryNotifList.innerHTML = '<div class="no-notif">No new applications.</div>';
-                    }
-                }
-
-                // 3. Update Stock Notifications
-                const stockBadge = document.getElementById('stockBadge');
-                const stockHeaderCount = document.getElementById('stockHeaderCount');
-                const stockNotifList = document.getElementById('stockNotifList');
-
-                if (stockBadge && data.stock && data.stock.count !== undefined) {
-                    if (data.stock.count > 0) {
-                        stockBadge.innerText = data.stock.count;
-                        stockBadge.style.display = 'flex';
-                        stockHeaderCount.innerText = data.stock.count + ' New';
-                    } else {
-                        stockBadge.style.display = 'none';
-                        stockHeaderCount.innerText = '0 New';
-                    }
-
-                    if (data.stock.items && data.stock.items.length > 0) {
-                        let html = '';
-                        data.stock.items.forEach(notif => {
-                            html += `
-                                <div class="notification-item" id="notif-${notif.id}">
-                                    <div class="notif-icon-wrapper" 
-                                         onmousedown="startNotifDismiss(event, '${notif.id}')" 
-                                         onmouseup="stopNotifDismiss()" 
-                                         onmouseleave="stopNotifDismiss()"
-                                         ontouchstart="startNotifDismiss(event, '${notif.id}')"
-                                         ontouchend="stopNotifDismiss()">
-                                        <svg class="progress-ring">
-                                            <circle class="progress-ring__circle" r="18" cx="20" cy="20"/>
-                                        </svg>
-                                        <div class="notif-icon" style="background: var(--admin-warning-soft); color: var(--admin-warning);">
-                                            <svg class="icon-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>
-                                            <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                                        </div>
-                                    </div>
-                                    <a href="{{ route('admin.products') }}?search=${notif.product_name}" class="notif-content" style="text-decoration: none; flex: 1;">
-                                        <p><strong>${notif.product_name}</strong> is out of stock.</p>
-                                        <span>${notif.time}</span>
-                                    </a>
-                                </div>
-                            `;
-                        });
-                        html += `<a href="{{ route('admin.products') }}" class="view-all-link" style="display: block; text-align: center; padding: 10px; font-size: 12px; color: var(--admin-warning); text-decoration: none; font-weight: 600; border-top: 1px solid var(--admin-line);">View All Products</a>`;
-                        stockNotifList.innerHTML = html;
-                    } else {
-                        stockNotifList.innerHTML = '<div class="no-notif">No out of stock alerts.</div>';
-                    }
-                }
-
-                // 4. Update Return Notifications
-                const returnBadge = document.getElementById('returnBadge');
-                const returnHeaderCount = document.getElementById('returnHeaderCount');
-                const returnNotifList = document.getElementById('returnNotifList');
-
-                if (returnBadge && data.returns && data.returns.count !== undefined) {
-                    if (data.returns.count > 0) {
-                        returnBadge.innerText = data.returns.count;
-                        returnBadge.style.display = 'flex';
-                        returnHeaderCount.innerText = data.returns.count + ' New';
-                    } else {
-                        returnBadge.style.display = 'none';
-                        returnHeaderCount.innerText = '0 New';
-                    }
-
-                    if (data.returns.items && data.returns.items.length > 0) {
-                        let html = '';
-                        data.returns.items.forEach(notif => {
-                            html += `
-                                <div class="notification-item" id="notif-${notif.id}">
-                                    <div class="notif-icon-wrapper" 
-                                         onmousedown="startNotifDismiss(event, '${notif.id}')" 
-                                         onmouseup="stopNotifDismiss()" 
-                                         onmouseleave="stopNotifDismiss()"
-                                         ontouchstart="startNotifDismiss(event, '${notif.id}')"
-                                         ontouchend="stopNotifDismiss()">
-                                        <svg class="progress-ring">
-                                            <circle class="progress-ring__circle" r="18" cx="20" cy="20"/>
-                                        </svg>
-                                        <div class="notif-icon" style="background: var(--admin-info-soft); color: var(--admin-info);">
-                                            <svg class="icon-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>
-                                            <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                                        </div>
-                                    </div>
-                                    <a href="{{ route('admin.returns') }}" class="notif-content" style="text-decoration: none; flex: 1;">
-                                        <p><strong>#${notif.order_id}</strong>: Return request from <strong>${notif.customer}</strong>.</p>
-                                        <span>${notif.time}</span>
-                                    </a>
-                                </div>
-                            `;
-                        });
-                        html += `<a href="{{ route('admin.returns') }}" class="view-all-link" style="display: block; text-align: center; padding: 10px; font-size: 12px; color: var(--admin-info); text-decoration: none; font-weight: 600; border-top: 1px solid var(--admin-line);">View All Returns</a>`;
-                        returnNotifList.innerHTML = html;
-                    } else {
-                        returnNotifList.innerHTML = '<div class="no-notif">No new return requests.</div>';
-                    }
-                }
-            });
-
-            eventSource.onerror = (err) => {
-                console.error("EventSource failed:", err);
-                eventSource.close();
-                // Retry after 10 seconds if connection drops
-                setTimeout(startNotificationStreaming, 10000);
-            };
+            requestAnimationFrame(() => toast.classList.add('show'));
+            setTimeout(() => {
+                toast.classList.remove('show');
+                // Fixed fallback rather than transitionend: with reduced motion the
+                // transition is off, so no event would ever arrive.
+                setTimeout(() => toast.remove(), 400);
+            }, 8000);
         }
 
-        startNotificationStreaming();
+        function surfaceNewPaidOrders(payload) {
+            const group = payload.groups.orders;
+            if (!group) return;
+
+            const count = group.count || 0;
+            if (paidCountBaseline === null) {
+                paidCountBaseline = count;
+                return;
+            }
+            if (count > paidCountBaseline) {
+                // Rows come newest first, so the surplus sits at the front. The slice
+                // clamps on its own when the count outruns the five listed rows.
+                (group.items || []).slice(0, count - paidCountBaseline).forEach(notifyToast);
+            }
+            paidCountBaseline = count;
+        }
+
+        async function pollNotifications() {
+            if (!orderNotifList || document.visibilityState !== 'visible') return;
+
+            try {
+                const response = await fetch(NOTIF_FEED, {
+                    headers: {
+                        'Accept': 'application/json'
+                    }
+                });
+                if (!response.ok) return;
+                const payload = await response.json();
+                renderBell(payload);
+                surfaceNewPaidOrders(payload);
+            } catch (error) {
+                // A dropped poll costs nothing: the next one reconciles the badge.
+                console.warn('Notification poll failed:', error);
+            }
+        }
+
+        // Opening the bell is the read signal. The marker lives in the session, so the
+        // badge clears for whoever looked at it and stays lit for the teammate who did
+        // not, instead of going quiet for the whole team on one person's click.
+        if (bellToggle && bellMenu) {
+            bellToggle.addEventListener('click', async () => {
+                if (!bellMenu.classList.contains('active')) return; // this click closed it
+                if (!orderBadge || orderBadge.style.display === 'none') return;
+
+                try {
+                    const response = await fetch(NOTIF_SEEN, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRF-TOKEN': NOTIF_CSRF,
+                            'Accept': 'application/json'
+                        },
+                    });
+                    if (!response.ok) return;
+                    const payload = await response.json();
+                    renderBell(payload);
+                    surfaceNewPaidOrders(payload);
+                } catch (error) {
+                    console.warn('Could not mark notifications as seen:', error);
+                }
+            });
+        }
+
+        // Come back to the tab after lunch and the badge is current straight away.
+        document.addEventListener('visibilitychange', () => pollNotifications());
+
+        window.setInterval(pollNotifications, NOTIF_POLL_MS);
+        pollNotifications();
     </script>
 
     @yield('scripts')
