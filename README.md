@@ -110,13 +110,15 @@ bstore/
 │   ├── routes/api.php
 │   └── tests/Feature/
 ├── frontend/
-│   └── src/
-│       ├── app/  layouts/  components/ui/  hooks/  types/
-│       ├── lib/api/            # shared HTTP client
-│       └── features/           # account, admin, auth, cart, home,
-│                               # orders, payments, products, vendor
+│   ├── src/
+│   │   ├── app/  layouts/  components/ui/  hooks/  types/
+│   │   ├── lib/api/            # shared HTTP client
+│   │   └── features/           # account, admin, auth, cart, home,
+│   │                           # orders, payments, products, vendor
+│   └── tests/browser/          # Playwright journeys, device profiles, helpers
 └── docs/
     ├── api.md                  # API contract
+    ├── browser-testing.md      # Playwright journeys + Lighthouse audits
     └── erd.md                  # database diagram
 ```
 
@@ -243,9 +245,18 @@ cd frontend
 npm run test            # Node.js 22.8+
 npm run lint
 npm run build            # tsc -b && vite build
+
+# Browser journeys, still in frontend/ (Chromium). The backend must already be running:
+# cd ../backend && ./serve.ps1, then come back here.
+npm run test:browser:install   # once
+npm run test:browser:desktop   # 1920x1080; also :mobile (390x844) and :tablet (820x1180)
+npm run test:browser:preview   # the same journeys on a production build
+npm run test:browser:audit     # that build, audited by Lighthouse (slow, opt-in)
 ```
 
 Feature tests cover authentication, catalog, cart, addresses, orders, payments, inventory, vendors (the single-store workspace, its `pending` lock, staff delegation and the refusal of self-service opening), the admin panel and the database schema.
+
+The Playwright suite drives four shopper journeys across three device profiles and collects Core Web Vitals from the build it just ran; Lighthouse then audits the same routes under simulated mobile network and CPU conditions. Nothing is uploaded and no account is needed: [`docs/browser-testing.md`](docs/browser-testing.md).
 
 ## 🔒 Security Notes
 
@@ -264,7 +275,8 @@ The data models below already exist in the database, but their APIs and UIs are 
 - [ ] Product reviews and ratings
 - [ ] Discount coupons and shipping methods
 - [x] Regression tests for the API client and the frontend request queue
-- [ ] Browser tests and CI
+- [x] Playwright browser journeys (desktop / mobile / tablet) with a Lighthouse audit of the production build
+- [ ] CI for the browser suite
 
 ## 🤝 Contributing
 

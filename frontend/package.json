@@ -11,7 +11,16 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "node --test tests/*.test.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:browser": "playwright test",
+    "test:browser:desktop": "playwright test --project=desktop-chromium",
+    "test:browser:mobile": "playwright test --project=mobile-chromium",
+    "test:browser:tablet": "playwright test --project=tablet-chromium",
+    "test:browser:preview": "playwright test --config=playwright.preview.config.ts",
+    "test:browser:audit": "playwright test --config=playwright.audit.config.ts journeys/05-performance.spec.ts",
+    "test:browser:types": "tsc -p tests/browser/tsconfig.json",
+    "test:browser:report": "playwright show-report",
+    "test:browser:install": "playwright install chromium"
   },
   "engines": {
     "node": ">=22.8"
@@ -29,14 +38,17 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.5",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
+    "chrome-launcher": "^1.2.3",
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
+    "lighthouse": "^13.6.0",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
     "vite": "^7.2.4"

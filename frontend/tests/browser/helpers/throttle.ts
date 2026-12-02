@@ -1,0 +1,111 @@
+import type { Page } from '@playwright/test'
+
+/**
+ * The backend throttles every /api/v1 route at 60 requests per minute per client IP
+ * (bootstrap/app.php calls `throttleApi()`, and the 'api' limiter in AppServiceProvider sets
+ * `Limit::perMinute(60)`), keyed by IP - so all browser contexts in a run share one budget.
+ * A storefront page costs five of those requests before you touch it: site, categories,
+ * banners, products and the recommendations below the fold.
+ *
+ * These journeys are meant to look like a shopper, not like a load test, so the suite does
+ * not try to outrun the limiter. It recognises the response, waits one window, and says so
+ * in the report. `workers` stays at 1 for the same reason.
+ */
+
+/** One full limiter window, plus a second for the clock to roll over. */
+export const RATE_LIMIT_WINDOW_MS = 61_000
+
+/** The copy Laravel's ThrottleRequests returns, rendered verbatim by the storefront. */
+export const RATE_LIMIT_TEXT = /too many attempts/i
+
+/** Counted per worker process; the fixture attributes them to the test that saw them. */
+export const throttle = { recoveries: 0 }
+
+/**
+ * Requests the backend allows per window, and the window itself.
+ *
+ * BSTORE_API_BUDGET exists so that raising Limit::perMinute() in AppServiceProvider is a
+ * one-line change on each side instead of two: unset, the suite paces against the shipped 60.
+ */
+const WINDOW_MS = 60_000
+
+function limitPerMinute(): number {
+  const raw = (process.env.BSTORE_API_BUDGET ?? '').trim()
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 60
+}
+
+/**
+ * What one worker spends per window: the limit, held back a quarter for the requests a
+ * navigation makes before any assertion runs, divided by the number of workers sharing the IP.
+ */
+export function apiBudget(workers = 1): number {
+  return Math.max(5, Math.floor((limitPerMinute() * 0.75) / Math.max(1, workers)))
+}
+
+/** Timestamps of the API responses this worker has seen, oldest first. */
+const stamps: number[] = []
+
+/**
+ * What a single journey costs, learned from the journeys themselves.
+ *
+ * A first paint asks for site, categories, banners, products and recommendations; a search
+ * adds the autocomplete calls. The default covers that without measuring, and once a worker
+ * has seen a more expensive test it reserves for that one instead - which is what keeps a
+ * test's own spend from overflowing the window it is about to enter.
+ */
+const TYPICAL_SPEND = 14
+let observedSpend = 0
+
+export function recordApiCalls(count: number): void {
+  const now = Date.now()
+  for (let index = 0; index < count; index += 1) stamps.push(now)
+  observedSpend = Math.max(observedSpend, count)
+}
+
+/** Drop the stamps that have aged out of the window, then report what is left. */
+function spentInWindow(): number {
+  const cutoff = Date.now() - WINDOW_MS
+  while (stamps.length > 0 && stamps[0] < cutoff) stamps.shift()
+  return stamps.length
+}
+
+/**
+ * Sleeps until this worker is back inside its share of the window, and reports how long it
+ * waited. Pacing the suite is cheaper and more honest than letting it earn 429s: the journeys
+ * are meant to look like a shopper, and a shopper does not spend sixty API calls a minute.
+ *
+ * `reserve` is the spend expected next, so the headroom is checked BEFORE a journey starts
+ * rather than only after the previous one; accounting for it afterwards is what let a
+ * well-behaved run overflow the window on its last few tests.
+ */
+export async function waitForApiHeadroom(budget: number, reserve = observedSpend || TYPICAL_SPEND): Promise<number> {
+  let waited = 0
+  while (waited < WINDOW_MS + 5_000) {
+    if (spentInWindow() + reserve <= budget) return waited
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    waited += 500
+  }
+  return waited
+}
+
+/** True when the page on screen is the throttle notice rather than content. */
+export async function isRateLimited(page: Page): Promise<boolean> {
+  return (await page.getByText(RATE_LIMIT_TEXT).count()) > 0
+}
+
+/**
+ * Waits the window out and reloads.
+ *
+ * A rejected request does not push the reset further away: RateLimiter::hit() increments the
+ * counter through `increment`, which keeps the TTL the first `add` established. So one window
+ * after the notice appeared, the next request is admitted - which makes this a wait, not a
+ * retry loop. Returns false when the page was not throttled, so callers keep their own error.
+ */
+export async function recoverFromThrottle(page: Page): Promise<boolean> {
+  if (!(await isRateLimited(page))) return false
+  throttle.recoveries += 1
+  await page.waitForTimeout(RATE_LIMIT_WINDOW_MS)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  return !(await isRateLimited(page))
+}
