@@ -7,7 +7,7 @@
  *
  * What site is under test is not decided here: every value comes from survey.config.mjs.
  */
-import survey from '../../../survey.config.mjs'
+import survey, { configSource } from '../../../survey.config.mjs'
 
 export type Target = 'dev' | 'preview' | 'custom'
 
@@ -83,7 +83,7 @@ export function resolveBaseUrl(): string {
     if (!override) {
       throw new Error(
         `${envKey('TARGET')}=custom needs a URL: set ${envKey('BASE_URL')} (for example https://staging.example.com)\n` +
-          'or name it once in survey.config.mjs (site.origin).',
+          `or name it once in ${configSource} (site.origin).`,
       )
     }
     return override
@@ -93,7 +93,7 @@ export function resolveBaseUrl(): string {
     throw new Error(
       `${envKey('BASE_URL')}="${override}" conflicts with ${envKey('TARGET')}="${target}".\n` +
         `Either drop ${envKey('BASE_URL')}, or set ${envKey('TARGET')}=custom to visit an arbitrary origin,\n` +
-        'or name the origin once in survey.config.mjs (site.origin).',
+        `or name the origin once in ${configSource} (site.origin).`,
     )
   }
 

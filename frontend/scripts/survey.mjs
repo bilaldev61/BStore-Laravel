@@ -36,7 +36,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
-import survey from '../survey.config.mjs'
+import survey, { configSource } from '../survey.config.mjs'
 import { buildDashboard, summaryLines } from './survey-dashboard.mjs'
 
 const FRONTEND = path.resolve(import.meta.dirname, '..')
@@ -106,7 +106,7 @@ if (GENERATES_SITEMAP) {
 } else {
   console.log(
     EXTERNAL
-      ? `survey: site.origin is set, so nothing is built - the page list is ${survey.pages.source === 'urls' ? 'written in survey.config.mjs' : `read from ${survey.pages.sitemap}`}`
+      ? `survey: site.origin is set, so nothing is built - the page list is ${survey.pages.source === 'urls' ? `written in ${configSource}` : `read from ${survey.pages.sitemap}`}`
       : `survey: pages.source is '${survey.pages.source}', so no sitemap is generated`,
   )
 }
@@ -119,12 +119,13 @@ const previewAlive = EXTERNAL
       .catch(() => 0)
 
 const plan = {
+  profile: configSource,
   devices,
   limit: limit || 'all pages in the page list',
   origin: ORIGIN,
   pages:
     survey.pages.source === 'urls'
-      ? 'survey.config.mjs (pages.urls)'
+      ? `${configSource} (pages.urls)`
       : `${survey.pages.sitemap} (${GENERATES_SITEMAP ? 'regenerated now, not only when missing' : 'used as it stands'})`,
   baseline: existsSync(path.join(BASELINE, 'BASELINE.json'))
     ? `${survey.output.baseline}/ - this run will be compared against it`

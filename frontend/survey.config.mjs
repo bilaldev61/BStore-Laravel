@@ -97,6 +97,21 @@ const config = {
     /** Only read when source is 'urls'. */
     urls: ['/', '/products', '/about-us', '/contacts'],
     /**
+     * Paths measured IN ADDITION to whatever `source` produces.
+     *
+     * A sitemap is an SEO inventory, and an SEO inventory deliberately omits the pages nobody asked a
+     * crawler for - a privacy notice, an archive. A performance census wants those too, so the source
+     * cannot be either/or. These go through the same query-string, robots.txt and duplicate filtering as
+     * the source list, so a path the sitemap already carries is dropped rather than measured twice, and
+     * a typo shows up in the `[survey]` line as an extra that did not land.
+     *
+     * BStore needs none, because `scripts/build-sitemap.mjs` writes the file from the same config that
+     * reads it. A site whose sitemap is written by somebody else is where this earns its keep.
+     *
+     * @type {string[]}
+     */
+    extraUrls: [],
+    /**
      * How a pathname is grouped in the report. First match wins; anything unmatched is `fallbackType`.
      * These drive the wait strategy too (see `journey.ready.gridTypes`), so a site whose product URLs
      * are `/shop/<slug>/` says so here rather than in a spec file.
@@ -175,9 +190,10 @@ const config = {
   /**
    * The injected collector.
    *
-   * `globalName` is the window property the page writes its numbers to. It carries this project's name
-   * because the storefront ships the file that sets it - a site that does not have its own copy of
-   * helpers/vitals.ts is measured through the injected collector and may use any name.
+   * `globalName` is the window property the collector writes its numbers to, and it is arbitrary: the
+   * collector is installed by `context.addInitScript` (tests/browser/fixture.ts), so no page has to
+   * ship anything that knows the name. Verified both ways - the string `__bstoreVitals` appears nowhere
+   * under `frontend/src`, so this project's name here is a label, not a dependency.
    * `eventFloorMs` is Event Timing's `durationThreshold`; Chromium clamps it to 16 and quantises
    * durations to 8 ms, so 16 is the smallest interaction that can be reported at all.
    * `legacyEventFloorMs` is what rows written before the field existed were collected at, so an old
@@ -333,4 +349,57 @@ const config = {
   },
 }
 
-export default config
+/**
+ * A second site is a second file, not a second copy of the tool.
+ *
+ * `SURVEY_CONFIG=survey.config.<site>.mjs` replaces the object below in full. It is deliberately a
+ * replacement and not a merge: merging would leave BStore's selectors, noise floors and product paths
+ * in place wherever the new file stayed silent, and a survey that quietly measures the wrong selector
+ * while printing the right site name is worse than one that refuses to run.
+ *
+ * The variable is named without the site's `envPrefix` on purpose - the prefix itself comes from the
+ * config being chosen, so the name of the config cannot depend on it.
+ *
+ * `@type {typeof config}` keeps every consumer's view of the shape intact, so a profile that renames a
+ * key fails at read time with the message below rather than as a TypeScript error in a spec file.
+ */
+const REQUIRED = ['brand', 'site', 'pages', 'journey', 'collector', 'budgets', 'devices', 'thresholds', 'noise', 'output']
+
+/** @type {typeof config} */
+let selected = config
+
+const requested = String(process.env.SURVEY_CONFIG ?? '').trim()
+
+if (requested !== '') {
+  if (!/^[\w.-]+\.mjs$/.test(requested)) {
+    throw new Error(
+      `SURVEY_CONFIG must name a .mjs file sitting beside survey.config.mjs, e.g.\n` +
+        `    $env:SURVEY_CONFIG = 'survey.config.brealstate.mjs'\n` +
+        `got "${requested}".`,
+    )
+  }
+  try {
+    selected = (await import(new URL(`./${requested}`, import.meta.url))).default
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`SURVEY_CONFIG = "${requested}" could not be loaded from survey.config.mjs.\n${message}`)
+  }
+  const missing = REQUIRED.filter((key) => selected?.[key] === undefined)
+  if (missing.length > 0) {
+    throw new Error(
+      `${requested} is not a complete survey config: it has no ${missing.join(', ')}.\n` +
+        `A site profile replaces survey.config.mjs wholesale, so every block has to be present.`,
+    )
+  }
+}
+
+export default selected
+
+/**
+ * The file the active profile actually came from.
+ *
+ * Printed in the errors that tell you to go edit something. Hardcoding "survey.config.mjs" there would
+ * send a second site's user to the wrong file, which is the one mistake a config seam can make that
+ * costs them an hour. Named export, so every `import survey from` keeps working untouched.
+ */
+export const configSource = requested !== '' ? requested : 'survey.config.mjs'

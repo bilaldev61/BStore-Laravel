@@ -185,12 +185,12 @@ function readRows(root, { raw = false } = {}) {
       notes: [...(local?.notes ?? []), ...(audit ? [] : ['no Lighthouse report for this page'])],
       fixes: (audit?.findings ?? [])
         .slice(0, 3)
-        .map((f) => ({ id: f.id, title: f.title, text: f.saving, ms: f.ms ?? 0, kb: f.kb ?? 0 })),
+        .map((f) => ({ id: f.id, title: plainTitle(f.title), text: f.saving, ms: f.ms ?? 0, kb: f.kb ?? 0 })),
       // The failing accessibility / best-practice / SEO audits. `checkIds` is the join key for the
       // comparison, because a title is prose and a category-qualified id is a thing that can be
       // counted as gone. A row whose audit JSON predates the field gets [] and `checksAged: true`, so
       // "no failures" is never claimed about data that never recorded any.
-      checks: (audit?.checks ?? []).map((c) => ({ ...c, key: `${c.category}|${c.id}` })),
+      checks: (audit?.checks ?? []).map((c) => ({ ...c, title: plainTitle(c.title), key: `${c.category}|${c.id}` })),
       checkIds: (audit?.checks ?? []).map((c) => `${c.category}|${c.id}`),
       checkCount: (audit?.checks ?? []).length,
       checksAged: audit ? !Array.isArray(audit.checks) : false,
@@ -589,6 +589,14 @@ function summaryLines(payload) {
 const fmtMs = (value) => (value === null ? 'n/a' : `${value.toLocaleString('en-US')} ms`)
 const fmtCls = (value) => (value === null ? 'n/a' : value.toFixed(3))
 
+/**
+ * Lighthouse audit titles are markdown, so placeholder element names arrive in backticks. `audit.ts`
+ * strips them at capture now, but the strip is repeated on read so a run already on disk - and any
+ * baseline pinned before the fix - renders the same way a fresh one does. Rows are cheap to re-render
+ * and expensive to re-measure, which is the whole point of the direct-entry block at the bottom.
+ */
+const plainTitle = (value) => String(value ?? '').replace(/`/g, '')
+
 function buildDashboard({ root, devices, meta = {}, baselineDir = null }) {
   // Read once with the raw blocks attached, then split: the HTML gets one field per cell, the JSON
   // gets the untouched journey and Lighthouse objects as well. A dashboard that embedded every audit
@@ -783,7 +791,12 @@ function buildResults({ payload, all, meta }) {
       'inp counts only entries Chromium marked as an interaction (a shared interactionId), so hover and pointer-move events are not in it; interactions is that distinct count.',
       `Traces are recorded on every journey and kept only where journey INP > ${survey.trace.inpMs} ms or journey CLS > ${survey.trace.cls}. A kept file is Chrome trace JSON, roughly 2-9 MB per journey on this machine; Chrome gzips the stream, so about a fifteenth of that crossed CDP. Open a kept trace in Chrome DevTools > Performance.`,
       'checks are the failing accessibility / best-practice / SEO audits, named, with up to three blamed elements. They have no ms or KB: Lighthouse prices performance work and only counts these.',
-      `Comparing two runs needs the noise field. Measured ${NOISE_PROVENANCE}: lab CLS moved up to ${NOISE.clsLab[1]} on one page, lab LCP up to ${NOISE.lcp[1]} ms. a11y, bp and seo scores moved by exactly ${NOISE.a11y[1]}.`,
+      // `survey.config.mjs` documents a null noise value as legal ("the noise is real but unmeasured"),
+      // so this caveat cannot assume a tuple is there. Indexing one unconditionally throws on any profile
+      // that has not been calibrated - which is every profile on its first run.
+      NOISE.clsLab && NOISE.lcp && NOISE.a11y
+        ? `Comparing two runs needs the noise field. Measured ${NOISE_PROVENANCE}: lab CLS moved up to ${NOISE.clsLab[1]} on one page, lab LCP up to ${NOISE.lcp[1]} ms. a11y, bp and seo scores moved by exactly ${NOISE.a11y[1]}.`
+        : `Comparing two runs needs the noise field, and this profile has none (${NOISE_PROVENANCE}). Every delta is therefore labelled "unknown": inside the noise, possible and signal are all unavailable until the same unchanged code has been run repeatedly to establish the spread.`,
       'Nothing here is CrUX field data, and no measured number can fail the run: the survey measures, the dashboard judges.',
     ],
     files: {

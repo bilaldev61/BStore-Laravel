@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import survey from '../../../survey.config.mjs'
+import survey, { configSource } from '../../../survey.config.mjs'
 import { surveyLimit } from './settings'
 
 /**
@@ -61,9 +61,9 @@ function readLocs(file = SITEMAP_FILE): string[] {
   if (!existsSync(file)) {
     throw new Error(
       `${file} does not exist, so there is no page list to survey.\n` +
-        'Generate it from the live catalog first (the backend has to be running):\n\n' +
+        'Capture it from the running site first:\n\n' +
         `    ${survey.site.serve.sitemap}\n\n` +
-        "Or name the pages once in survey.config.mjs (pages.source = 'urls', pages.urls = [...]).",
+        `Or name the pages in ${configSource} (pages.source = 'urls', pages.urls = [...]).`,
     )
   }
   const xml = readFileSync(file, 'utf8')
@@ -117,6 +117,11 @@ let cached: SurveyPage[] | null = null
 /**
  * Every page the survey should visit, in source order, deduplicated and without query variants.
  *
+ * `pages.extraUrls` is appended after the source list and then filtered by the same rules, so an extra
+ * the sitemap already carries lands in `droppedHost` rather than becoming a second measurement, and one
+ * that is genuinely missing lands as a page. `source` alone was either/or, which forced a census to
+ * inherit an SEO inventory's blind spots.
+ *
  * Memoised: it is read once at collection time for each spec file and again inside the tests, and
  * a second parse of the same 300-line file would only add a chance to disagree with the first.
  */
@@ -124,16 +129,21 @@ export function surveyPages(): SurveyPage[] {
   if (cached) return cached
 
   const fromSitemap = survey.pages.source !== 'urls'
-  const entries = fromSitemap ? readLocs() : (survey.pages.urls as string[])
+  const extras = (survey.pages.extraUrls as string[] | undefined) ?? []
+  const entries = [
+    ...(fromSitemap ? readLocs() : (survey.pages.urls as string[])).map((url) => ({ url, extra: false })),
+    ...extras.map((url) => ({ url, extra: true })),
+  ]
   const disallowed = readDisallowed()
   const seen = new Set<string>()
   const pages: SurveyPage[] = []
   let droppedQuery = 0
   let droppedAuth = 0
   let droppedHost = 0
+  let extrasAdded = 0
 
-  for (const entry of entries) {
-    const split = splitEntry(entry)
+  for (const { url, extra } of entries) {
+    const split = splitEntry(url)
     if (!split) continue
     // `?category=action-cameras` is the same document as `/products`, so it is not a page. Counting
     // it as one is how a survey ends up reporting 80 routes for a 49-page storefront.
@@ -155,16 +165,20 @@ export function surveyPages(): SurveyPage[] {
     seen.add(pathname)
     const type = classify(pathname)
     pages.push({ pathname, type, label: labelFor(pathname, type) })
+    if (extra) extrasAdded += 1
   }
 
   const limit = surveyLimit()
   const taken = limit > 0 ? pages.slice(0, limit) : pages
 
   const notes = [
-    `${taken.length} pages from ${fromSitemap ? path.relative(process.cwd(), SITEMAP_FILE) : 'survey.config.mjs (pages.urls)'}`,
+    `${taken.length} pages from ${fromSitemap ? path.relative(process.cwd(), SITEMAP_FILE) : `${configSource} (pages.urls)`}`,
     `dropped ${droppedQuery} query-string ${droppedQuery === 1 ? 'variant' : 'variants'}`,
     `dropped ${droppedAuth} login-only ${droppedAuth === 1 ? 'path' : 'paths'} (robots.txt Disallow)`,
     `dropped ${droppedHost} duplicate ${droppedHost === 1 ? 'path' : 'paths'}`,
+    ...(extras.length > 0
+      ? [`${extrasAdded} of ${extras.length} pages.extraUrls ${extras.length === 1 ? 'was' : 'were'} not in the source list`]
+      : []),
   ]
   if (limit > 0) notes.push(`limited to --limit=${limit}`)
   console.log(`[survey] ${notes.join(', ')}`)

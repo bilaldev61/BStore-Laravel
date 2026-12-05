@@ -1266,4 +1266,14 @@ Open items, in order of what unblocks what:
 4. Optional: decide whether the backend throttle should become configurable
    (`API_THROTTLE_PER_MINUTE`) if you want multi-worker runs to be more than a courtesy to
    `php artisan serve`.
+5. **`pages.source = 'sitemap'` reads a flat `<urlset>` only.** `readLocs()` in
+   `tests/browser/helpers/sitemap.ts` matches `<loc>` and nothing else, which is correct for a urlset and
+   wrong for a **sitemap index**: the index's own `<loc>` entries point at child sitemap *documents*, so
+   they are counted as pages, classified by `fallbackType`, and never followed - the pages inside them are
+   silently missing from the census. BRealState emits a flat urlset, so the second site did not expose it.
+   WordPress and most SEO plugins emit `sitemap_index.xml` by default, so a third site is likely to.
+   The fix is small and contained: detect `<sitemapindex>` in the fetched document, pull each child's
+   `<loc>`, fetch those, and merge - with the child URLs themselves excluded from the page list.
+   Deliberately left undone while the second site was being measured, because it changes a number nobody
+   has compared yet.
 

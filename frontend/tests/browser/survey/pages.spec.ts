@@ -164,9 +164,11 @@ test.describe('Survey phase 1 - the vitals journey on every surveyed page', () =
 
       await scrollThrough(page, SCROLL_STEPS)
 
-      // One generic click, for INP. On this site it is the theme toggle: it repaints the shell and
-      // writes localStorage and nothing else, so it cannot leave the app in a state the next page
-      // inherits. It is not a shopper's click, and the dashboard says so on every row.
+      // One generic click, for INP. What it is belongs to the site, not to this file: the role and name
+      // pattern come from `journey.click` and the report calls it `brand.click`. On BStore that is the
+      // theme toggle (repaints the shell, writes localStorage, navigates nowhere); a different site
+      // picks a different control and pays a different cost, and the config comment is where that has
+      // to be written down. It is not a shopper's action on any site, and the dashboard says so.
       const target = page
         .getByRole(CLICK.role as Parameters<Page['getByRole']>[0], { name: new RegExp(String(CLICK.namePattern), String(CLICK.flags)) })
         .first()

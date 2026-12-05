@@ -121,7 +121,8 @@ function isFailing(audit: { score: number | null; scoreDisplayMode?: string } | 
  * in that order costs nothing and keeps the column populated when v14 reshuffles the shapes.
  */
 function blamedElements(audit: unknown): string[] {
-  const items = (audit as { details?: { items?: unknown[] } } | undefined)?.details?.items ?? []
+  const rawList = (audit as { details?: { items?: unknown } } | undefined)?.details?.items
+  const items = Array.isArray(rawList) ? (rawList as unknown[]) : []
   const found: string[] = []
   for (const raw of items) {
     const item = raw as { node?: { selector?: string; path?: string }; selector?: string; source?: { url?: string }; url?: string }
@@ -136,6 +137,15 @@ function blamedElements(audit: unknown): string[] {
 function numeric(audit: { numericValue?: number } | undefined): number | null {
   return audit && typeof audit.numericValue === 'number' ? Math.round(audit.numericValue) : null
 }
+
+/**
+ * Lighthouse writes audit titles in markdown, so a placeholder element name arrives wrapped in
+ * backticks: "`<dl>`'s do not contain only properly-ordered `<dt>` and `<dd>` groups". The ticks are
+ * formatting for a markdown renderer, and nothing here renders markdown - the title lands in a table
+ * cell, a console line and a JSON field, where the backticks are noise a reader has to edit out by
+ * hand. Stripped at capture so every consumer sees the same clean string.
+ */
+const plainTitle = (value: unknown): string => String(value ?? '').replace(/`/g, '')
 
 /**
  * The largest single figure Lighthouse names, for ranking. Deliberately a maximum rather than a
@@ -166,7 +176,17 @@ function describeSaving(audit: Record<string, unknown>): { text: string; named: 
 
   // Insights such as "Use efficient cache lifetimes" report per-resource waste and nothing else.
   // Summing it is what turns their "Est savings of 838 KiB" prose into a number we can rank.
-  const items = details?.items ?? []
+  // `details.items` is an array for the table/opportunity shapes, but Lighthouse also ships details
+  // types where it is a record (keyed by script id) or absent. `?? []` only covers absent-or-null, so a
+  // record reached `.reduce` and threw, taking the whole Lighthouse phase with it. Measured on a second
+  // site; the BStore catalogue never produced one.
+  const rawItems = details?.items
+  const items = Array.isArray(rawItems) ? rawItems : []
+  if (rawItems != null && !Array.isArray(rawItems)) {
+    // Say which audit it was instead of silently dropping its savings, so the shape can be named in a
+    // report rather than guessed at after the fact.
+    console.warn(`[audit] "${String(audit.title ?? '?')}" reported details.items as ${typeof rawItems}, not an array - its per-item savings were skipped`)
+  }
   const itemMs = items.reduce((total, item) => total + (item.wastedMs ?? 0), 0)
   const itemBytes = items.reduce((total, item) => total + (item.wastedBytes ?? 0), 0)
 
@@ -310,7 +330,7 @@ export async function auditRoutes(opts: {
           const saving = describeSaving(audit as unknown as Record<string, unknown>)
           return {
             id,
-            title: String(audit!.title),
+            title: plainTitle(audit!.title),
             saving: saving.text,
             hasSaving: saving.named,
             ms: saving.ms,
@@ -331,7 +351,7 @@ export async function auditRoutes(opts: {
           .map(({ id, audit }) => ({
             category,
             id,
-            title: String(audit!.title),
+            title: plainTitle(audit!.title),
             score: Number(audit!.score),
             displayValue: audit!.displayValue ? String(audit!.displayValue) : '',
             elements: blamedElements(audit),
