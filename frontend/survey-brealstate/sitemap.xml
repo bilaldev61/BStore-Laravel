@@ -1,0 +1,538 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+    <url>
+        <loc>http://localhost:8000</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>1.0</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/for-sale</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.9</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/for-rent</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>daily</changefreq>
+        <priority>0.8</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/recently-sold</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.7</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/about</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/buying</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/selling</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.8</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/rentals</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.7</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/property-management</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/testimonials</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.5</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/blog</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.6</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/contact</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.7</priority>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/canal-studio-in-business-bay-sale-or-let</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-1.jpg</image:loc>
+            <image:title>Living area of Studio 807, Bay Square Building 12, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-2.jpg</image:loc>
+            <image:title>Kitchen of Studio 807, Bay Square Building 12, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-3.jpg</image:loc>
+            <image:title>Balcony view of Studio 807, Bay Square Building 12, Business Bay, Business Bay</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/two-bed-in-the-greens-currently-leased</loc>
+        <lastmod>2026-11-07T00:08:25+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-1.jpg</image:loc>
+            <image:title>Living room of Apartment 402, Al Dhafra 4, The Greens, The Greens</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 402, Al Dhafra 4, The Greens, The Greens</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 402, Al Dhafra 4, The Greens, The Greens</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-4.jpg</image:loc>
+            <image:title>Garden view of Apartment 402, Al Dhafra 4, The Greens, The Greens</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/sold-mirdif-villa-with-a-large-garden</loc>
+        <lastmod>2026-11-06T13:34:20+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-1.jpg</image:loc>
+            <image:title>Front exterior of Villa 6, Uptown Mirdif, Mirdif, Mirdif</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-2.jpg</image:loc>
+            <image:title>Living room of Villa 6, Uptown Mirdif, Mirdif, Mirdif</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-3.jpg</image:loc>
+            <image:title>Kitchen of Villa 6, Uptown Mirdif, Mirdif, Mirdif</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-4.jpg</image:loc>
+            <image:title>Garden of Villa 6, Uptown Mirdif, Mirdif, Mirdif</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/al-barsha-2-bed-fully-furnished-and-ready-to-move-in</loc>
+        <lastmod>2026-11-06T13:34:20+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-1.jpg</image:loc>
+            <image:title>Living room of Apartment 704, Al Barsha Residence 3, Al Barsha, Al Barsha</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 704, Al Barsha Residence 3, Al Barsha, Al Barsha</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 704, Al Barsha Residence 3, Al Barsha, Al Barsha</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-4.jpg</image:loc>
+            <image:title>Building exterior of Apartment 704, Al Barsha Residence 3, Al Barsha, Al Barsha</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/jlt-1-bed-high-floor-available-immediately-jumeirah-lake-towers</loc>
+        <lastmod>2026-11-06T13:34:20+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-1.jpg</image:loc>
+            <image:title>Living room of Apartment 2904, Goldcrest Views 1, Jumeirah Lake Towers, Jumeirah Lake Towers</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 2904, Goldcrest Views 1, Jumeirah Lake Towers, Jumeirah Lake Towers</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 2904, Goldcrest Views 1, Jumeirah Lake Towers, Jumeirah Lake Towers</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-4.jpg</image:loc>
+            <image:title>View of Apartment 2904, Goldcrest Views 1, Jumeirah Lake Towers, Jumeirah Lake Towers</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/jvc-1-bed-with-a-balcony-pet-friendly-building-jumeirah-village-circle</loc>
+        <lastmod>2026-11-06T13:34:20+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-1.jpg</image:loc>
+            <image:title>Living room of Apartment 312, Bloom Towers, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 312, Bloom Towers, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 312, Bloom Towers, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-4.jpg</image:loc>
+            <image:title>Balcony of Apartment 312, Bloom Towers, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/mbr-city-4-bed-villa-with-a-private-pool-mohammed-bin-rashid-city</loc>
+        <lastmod>2026-11-06T13:34:20+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-1.jpg</image:loc>
+            <image:title>Front exterior of Villa 9, District One, Mohammed Bin Rashid City, Mohammed Bin Rashid City</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-2.jpg</image:loc>
+            <image:title>Living room of Villa 9, District One, Mohammed Bin Rashid City, Mohammed Bin Rashid City</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-3.jpg</image:loc>
+            <image:title>Kitchen of Villa 9, District One, Mohammed Bin Rashid City, Mohammed Bin Rashid City</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-4.jpg</image:loc>
+            <image:title>Pool of Villa 9, District One, Mohammed Bin Rashid City, Mohammed Bin Rashid City</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/jumeirah-3-bed-two-minutes-from-the-beach</loc>
+        <lastmod>2026-11-06T13:34:20+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-1.jpg</image:loc>
+            <image:title>Front exterior of Villa 4, Jumeirah 2, Jumeirah, Jumeirah</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-2.jpg</image:loc>
+            <image:title>Living room of Villa 4, Jumeirah 2, Jumeirah, Jumeirah</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-3.jpg</image:loc>
+            <image:title>Kitchen of Villa 4, Jumeirah 2, Jumeirah, Jumeirah</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-4.jpg</image:loc>
+            <image:title>Garden of Villa 4, Jumeirah 2, Jumeirah, Jumeirah</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/signature-palm-villa-with-a-private-beach-frontage</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-1.jpg</image:loc>
+            <image:title>Front exterior of Villa 27, Frond K, Palm Jumeirah, Palm Jumeirah</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-2.jpg</image:loc>
+            <image:title>Living room of Villa 27, Frond K, Palm Jumeirah, Palm Jumeirah</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-3.jpg</image:loc>
+            <image:title>Kitchen of Villa 27, Frond K, Palm Jumeirah, Palm Jumeirah</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-4.jpg</image:loc>
+            <image:title>Garden and pool of Villa 27, Frond K, Palm Jumeirah, Palm Jumeirah</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/downtown-2-bed-with-full-burj-khalifa-outlook</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-1.jpg</image:loc>
+            <image:title>Living room of Apartment 3402, Burj Views Tower C, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-2.jpg</image:loc>
+            <image:title>Bedroom of Apartment 3402, Burj Views Tower C, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-3.jpg</image:loc>
+            <image:title>Kitchen of Apartment 3402, Burj Views Tower C, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p02-4.jpg</image:loc>
+            <image:title>Balcony view of Apartment 3402, Burj Views Tower C, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/canal-facing-1-bed-in-business-bay-chiller-free</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-1.jpg</image:loc>
+            <image:title>Living room of Apartment 1206, Damac Majestine, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 1206, Damac Majestine, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 1206, Damac Majestine, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p03-4.jpg</image:loc>
+            <image:title>Canal view of Apartment 1206, Damac Majestine, Business Bay, Business Bay</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/marina-3-bed-with-a-corner-terrace-and-marina-berth-dubai-marina</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-1.jpg</image:loc>
+            <image:title>Living room of Apartment 2104, Marina Gate 2, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 2104, Marina Gate 2, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-3.jpg</image:loc>
+            <image:title>Terrace of Apartment 2104, Marina Gate 2, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-4.jpg</image:loc>
+            <image:title>Bedroom of Apartment 2104, Marina Gate 2, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p04-5.jpg</image:loc>
+            <image:title>Building exterior of Apartment 2104, Marina Gate 2, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/dubai-hills-family-villa-backing-onto-the-golf-course</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-1.jpg</image:loc>
+            <image:title>Front exterior of Villa 14, Golf Grove, Dubai Hills Estate, Dubai Hills Estate</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-2.jpg</image:loc>
+            <image:title>Living room of Villa 14, Golf Grove, Dubai Hills Estate, Dubai Hills Estate</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-3.jpg</image:loc>
+            <image:title>Kitchen of Villa 14, Golf Grove, Dubai Hills Estate, Dubai Hills Estate</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p05-4.jpg</image:loc>
+            <image:title>Garden of Villa 14, Golf Grove, Dubai Hills Estate, Dubai Hills Estate</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/jvc-studio-tenanted-walk-to-circle-mall-jumeirah-village-circle</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-1.jpg</image:loc>
+            <image:title>Living area of Apartment 508, The Square Tower, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 508, The Square Tower, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-3.jpg</image:loc>
+            <image:title>Bathroom of Apartment 508, The Square Tower, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p06-4.jpg</image:loc>
+            <image:title>Building exterior of Apartment 508, The Square Tower, Jumeirah Village Circle, Jumeirah Village Circle</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/arabian-ranches-townhouse-with-a-private-courtyard</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-1.jpg</image:loc>
+            <image:title>Front exterior of Townhouse 32, Al Reem 2, Arabian Ranches, Arabian Ranches</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-2.jpg</image:loc>
+            <image:title>Living room of Townhouse 32, Al Reem 2, Arabian Ranches, Arabian Ranches</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-3.jpg</image:loc>
+            <image:title>Kitchen of Townhouse 32, Al Reem 2, Arabian Ranches, Arabian Ranches</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p07-4.jpg</image:loc>
+            <image:title>Courtyard of Townhouse 32, Al Reem 2, Arabian Ranches, Arabian Ranches</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/creek-harbour-2-bed-overlooking-the-marina-promenade-dubai-creek-harbour</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p08-1.jpg</image:loc>
+            <image:title>Living room of Apartment 1809, Harbour Gate 1, Dubai Creek Harbour, Dubai Creek Harbour</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p08-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 1809, Harbour Gate 1, Dubai Creek Harbour, Dubai Creek Harbour</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p08-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 1809, Harbour Gate 1, Dubai Creek Harbour, Dubai Creek Harbour</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p08-4.jpg</image:loc>
+            <image:title>View of Apartment 1809, Harbour Gate 1, Dubai Creek Harbour, Dubai Creek Harbour</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/sobha-hartland-3-bed-with-a-study-high-floor</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p09-1.jpg</image:loc>
+            <image:title>Living room of Apartment 2206, Sobha Creek Vistas, Sobha Hartland, Sobha Hartland</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p09-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 2206, Sobha Creek Vistas, Sobha Hartland, Sobha Hartland</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p09-3.jpg</image:loc>
+            <image:title>Bedroom of Apartment 2206, Sobha Creek Vistas, Sobha Hartland, Sobha Hartland</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p09-4.jpg</image:loc>
+            <image:title>View of Apartment 2206, Sobha Creek Vistas, Sobha Hartland, Sobha Hartland</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/under-offer-business-bay-2-bed-with-dubai-canal-frontage</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>weekly</changefreq>
+        <priority>0.8</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p10-1.jpg</image:loc>
+            <image:title>Living room of Apartment 906, Peninsula One, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p10-2.jpg</image:loc>
+            <image:title>Kitchen of Apartment 906, Peninsula One, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p10-3.jpg</image:loc>
+            <image:title>Balcony of Apartment 906, Peninsula One, Business Bay, Business Bay</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p10-4.jpg</image:loc>
+            <image:title>Canal view of Apartment 906, Peninsula One, Business Bay, Business Bay</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/sold-dubai-marina-2-bed-with-sea-view</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p11-1.jpg</image:loc>
+            <image:title>Living room of Apartment 1502, Marina Pinnacle, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p11-2.jpg</image:loc>
+            <image:title>Bedroom of Apartment 1502, Marina Pinnacle, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p11-3.jpg</image:loc>
+            <image:title>Kitchen of Apartment 1502, Marina Pinnacle, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p11-4.jpg</image:loc>
+            <image:title>Sea view of Apartment 1502, Marina Pinnacle, Dubai Marina, Dubai Marina</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/sold-downtown-1-bed-at-burj-views</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p12-1.jpg</image:loc>
+            <image:title>Living room of Apartment 2108, Burj Views Tower B, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p12-2.jpg</image:loc>
+            <image:title>Bedroom of Apartment 2108, Burj Views Tower B, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p12-3.jpg</image:loc>
+            <image:title>Kitchen of Apartment 2108, Burj Views Tower B, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p12-4.jpg</image:loc>
+            <image:title>View of Apartment 2108, Burj Views Tower B, Downtown Dubai, Downtown Dubai</image:title>
+        </image:image>
+    </url>
+    <url>
+        <loc>http://localhost:8000/properties/sold-the-springs-3-bed-townhouse-lake-side</loc>
+        <lastmod>2026-11-06T13:34:19+04:00</lastmod>
+        <changefreq>monthly</changefreq>
+        <priority>0.6</priority>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-1.jpg</image:loc>
+            <image:title>Front exterior of Townhouse 18, The Springs 7, The Springs, The Springs</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-2.jpg</image:loc>
+            <image:title>Living room of Townhouse 18, The Springs 7, The Springs, The Springs</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-3.jpg</image:loc>
+            <image:title>Kitchen of Townhouse 18, The Springs 7, The Springs, The Springs</image:title>
+        </image:image>
+        <image:image>
+            <image:loc>http://localhost:8000/images/properties/p01-4.jpg</image:loc>
+            <image:title>Garden of Townhouse 18, The Springs 7, The Springs, The Springs</image:title>
+        </image:image>
+    </url>
+</urlset>
