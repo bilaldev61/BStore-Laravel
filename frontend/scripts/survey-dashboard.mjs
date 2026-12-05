@@ -14,54 +14,31 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-
-/** Thresholds: [good ceiling, poor ceiling]. Above the second one is `poor`. */
-const TIMINGS = {
-  lcp: [2500, 4000],
-  fcp: [1800, 3000],
-  tbt: [200, 600],
-  si: [3400, 5800],
-  inp: [200, 500],
-  ttfb: [800, 1800],
-  cls: [0.1, 0.25],
-}
-
-const CATEGORY_BANDS = [90, 50]
+import survey from '../survey.config.mjs'
 
 /**
- * How far the same page moves between two runs of the same code.
+ * Thresholds: [good ceiling, poor ceiling]. Above the second one is `poor`.
  *
- * Measured, not assumed: three census runs of this storefront (the two whose logs survived, plus the
- * current one) were joined per page and per device, and the spread of |runA - runB| was sorted. Each
- * pair below is [p75, p95]. A delta inside p75 is what this machine does to itself while nothing has
- * changed; past p95 it is bigger than anything three identical runs produced.
- *
- *   lab LCP   median 153 ms  p75 259  p95 631  max 1644
- *   lab FCP   median  49 ms  p75 142  p95 518  max 2639
- *   lab TBT   median  35 ms  p75  65  p95 157  max  228
- *   lab SI    median  89 ms  p75 252  p95 1019 max 29082
- *   lab CLS   median .017    p75 .078 p95 .196 max .206
- *   perf      median   3 pts p75   7  p95  14  max   22
- *   a11y / bp / seo  0 on all 147 rows across all three runs.
- *
- * The last line is why the failed-check lists need no floor: a check that disappeared is a fact. The
- * journey metrics are `null` because only one run's per-row files survive, so their noise is real but
- * unmeasured - a delta there is labelled rather than coloured.
+ * Google's published cut-offs, and Lighthouse's own 90 / 50 bands for the category scores - but both
+ * are kept in survey.config.mjs, because a second site is judged on the same scale only by agreement,
+ * not by accident.
  */
-const NOISE = {
-  lcp: [259, 631],
-  fcp: [142, 518],
-  tbt: [65, 157],
-  si: [252, 1019],
-  clsLab: [0.078, 0.196],
-  perf: [7, 14],
-  a11y: [0, 0],
-  bp: [0, 0],
-  seo: [0, 0],
-  inp: null,
-  cls: null,
-  ttfb: null,
-}
+const TIMINGS = survey.thresholds
+
+const CATEGORY_BANDS = survey.categoryBands
+
+/**
+ * How far the same page moves between two runs of the same code, as [p75, p95].
+ *
+ * It lives in `noise` in survey.config.mjs, next to the comment that says how it was measured, because
+ * a noise floor nobody can justify is a noise floor nobody will trust. `null` means the noise is real
+ * but unmeasured: a delta there is labelled rather than coloured. `provenance` says what the numbers
+ * came from and is printed wherever the dashboard claims they are measured.
+ */
+const { provenance: NOISE_PROVENANCE, ...NOISE } = survey.noise
+
+/** The Event Timing floor the collector is configured with - the smallest reportable interaction. */
+const EVENT_FLOOR_MS = Number(survey.collector.eventFloorMs)
 
 /** For these, a smaller number is the better number. Scores are the other way round. */
 const LOWER_IS_BETTER = new Set(['lcp', 'fcp', 'tbt', 'si', 'inp', 'ttfb', 'cls', 'clsLab'])
@@ -170,9 +147,10 @@ function readRows(root, { raw = false } = {}) {
       ttfb: v.ttfb ?? null,
       interactions: v.interactions ?? 0,
       /** The Event Timing floor this row was collected with. Absent on rows written before the field
-       * existed, which were collected at 40 - the note has to say the floor that was in force, not the
-       * one in the code today, or a baseline cell reads as if it had been measured at 16. */
-      inpFloor: v.inpFloor ?? 40,
+       * existed, which were collected at the legacy floor in the config, so the note has to say the
+       * floor that was in force, not the one in the code today, or a baseline cell reads as if it had
+       * been measured at today's threshold. */
+      inpFloor: v.inpFloor ?? Number(survey.collector.legacyEventFloorMs),
       /** Whether the journey's one deliberate click actually happened. True on all 147 baseline rows. */
       clicked: local?.clicked ?? null,
       moved: local?.moved ?? null,
@@ -228,15 +206,15 @@ function readRows(root, { raw = false } = {}) {
     // happened but answered faster than Event Timing can report, or an interaction was seen and then
     // dropped. Printing `n/a` for all of them is how a measurement gap gets read as a fast page, so the
     // row says which one it is. `clicked` is stored by the journey spec and is true on every baseline
-    // row - the toggle was pressed, the entry simply never crossed the floor.
+    // row - the control was pressed, the entry simply never crossed the floor.
     row.inpNote =
       row.inp !== null
         ? null
         : row.clicked === false
-          ? 'no click registered - the theme toggle was never pressed on this page'
+          ? `no click registered - the ${survey.brand.click} was never pressed on this page`
           : row.interactions === 0
             ? `the click finished under the ${row.inpFloor} ms Event Timing floor, so no entry was delivered${
-                row.inpFloor > 16 ? ' (16 ms is what the spec lets Chromium report, and a re-run uses it)' : ''
+                row.inpFloor > EVENT_FLOOR_MS ? ` (${EVENT_FLOOR_MS} ms is what the spec lets Chromium report, and a re-run uses it)` : ''
               }`
             : `${row.interactions} interaction(s) reported, none with a duration at or above the ${row.inpFloor} ms floor`
     row.emulationLabel = emulationLabel(row)
@@ -577,7 +555,7 @@ function summaryLines(payload) {
 
   const c = s.comparison
   if (!c) {
-    lines.push('  change vs baseline: none - no survey-baseline/ yet, run `npm run survey:baseline` to pin this run')
+    lines.push(`  change vs baseline: none - no ${survey.output.baseline}/ yet, run \`npm run survey:baseline\` to pin this run`)
     return lines
   }
   lines.push(`  change vs the baseline captured ${c.capturedAt} (${c.rowsMatched} of ${c.rowsTotal} rows matched):`)
@@ -667,7 +645,7 @@ function buildDashboard({ root, devices, meta = {}, baselineDir = null }) {
     recorded: rows.filter((row) => row.traceCaptured > 0).length,
     capturedBytes: rows.reduce((total, row) => total + row.traceCaptured, 0),
     wireBytes: rows.reduce((total, row) => total + row.traceWire, 0),
-    rule: 'recorded on every journey, kept only where journey INP > 200 ms or journey CLS > 0.1',
+    rule: `recorded on every journey, kept only where journey INP > ${survey.trace.inpMs} ms or journey CLS > ${survey.trace.cls}`,
     dir: 'traces/',
     openWith: 'Chrome DevTools > Performance > Load performance profile',
   }
@@ -677,7 +655,7 @@ function buildDashboard({ root, devices, meta = {}, baselineDir = null }) {
     startedAt: meta.startedAt ?? null,
     finishedAt: meta.finishedAt ?? null,
     durationMs: meta.durationMs ?? null,
-    baseURL: meta.baseURL ?? 'http://localhost:4173',
+    baseURL: meta.baseURL ?? String(survey.site.origin || survey.site.previewOrigin),
     devices,
     thresholds: TIMINGS,
     noise: NOISE,
@@ -773,7 +751,7 @@ function buildDashboard({ root, devices, meta = {}, baselineDir = null }) {
  */
 function buildResults({ payload, all, meta }) {
   return {
-    schema: 'bstore-survey/2',
+    schema: survey.output.schema,
     generatedAt: payload.generatedAt,
     tool: {
       command: 'npm run survey:all',
@@ -797,13 +775,15 @@ function buildResults({ payload, all, meta }) {
     caveats: [
       'Lighthouse columns (perf, a11y, bp, seo, lcp, fcp, tbt, si, clsLab) are lab data under a simulated slow phone: 4x CPU slowdown, 150 ms RTT, 1638.4 kbps, cold cache, one navigation.',
       'Journey columns (inp, cls, ttfb, interactions, clsShifts, longFrames) are this machine, unthrottled and warm, measured while a Playwright page scrolled and clicked once.',
-      'inp comes from a generic theme-toggle click, not a shopper interaction. It is collected with durationThreshold 16 ms, which is Chromium\'s floor (durations are quantised to 8 ms), so a row with no INP means the click answered faster than 16 ms - `inpNote` on the row says which, and `inpFloor` says what the row was measured against.',
+      `inp comes from a generic ${survey.brand.click}, not a shopper interaction. The rows in this file were collected with an Event Timing durationThreshold of ` +
+        [...new Set(all.map((row) => row.inpFloor))].sort((a, b) => a - b).join(' / ') +
+        ` ms (the collector now uses ${EVENT_FLOOR_MS} ms, Chromium's floor; durations are quantised to 8 ms), so a row with no INP means the click answered faster than that row's floor - \`inpNote\` on the row says which, and \`inpFloor\` says what the row was measured against.`,
       'cls is the whole journey including the part after scrolling; clsLab is Lighthouse single-navigation CLS. They can disagree, and that split is informative.',
       'Attribution (clsAt, clsStage, clsWhen, clsPhase, clsWhy, inpCause) is observational evidence ranked by likely cause, not a measurement. clsNear records the gap to every candidate.',
       'inp counts only entries Chromium marked as an interaction (a shared interactionId), so hover and pointer-move events are not in it; interactions is that distinct count.',
-      'Traces are recorded on every journey and kept only where journey INP > 200 ms or journey CLS > 0.1. A kept file is Chrome trace JSON, roughly 2-9 MB per journey on this machine; Chrome gzips the stream, so about a fifteenth of that crossed CDP. Open a kept trace in Chrome DevTools > Performance.',
+      `Traces are recorded on every journey and kept only where journey INP > ${survey.trace.inpMs} ms or journey CLS > ${survey.trace.cls}. A kept file is Chrome trace JSON, roughly 2-9 MB per journey on this machine; Chrome gzips the stream, so about a fifteenth of that crossed CDP. Open a kept trace in Chrome DevTools > Performance.`,
       'checks are the failing accessibility / best-practice / SEO audits, named, with up to three blamed elements. They have no ms or KB: Lighthouse prices performance work and only counts these.',
-      'Comparing two runs needs the noise field. Measured on this machine across three runs of unchanged code: lab CLS moved up to 0.196 on one page, lab LCP up to 1644 ms, and 50 of 441 same-code CLS comparisons changed Google band. a11y, bp and seo scores moved by exactly 0.',
+      `Comparing two runs needs the noise field. Measured ${NOISE_PROVENANCE}: lab CLS moved up to ${NOISE.clsLab[1]} on one page, lab LCP up to ${NOISE.lcp[1]} ms. a11y, bp and seo scores moved by exactly ${NOISE.a11y[1]}.`,
       'Nothing here is CrUX field data, and no measured number can fail the run: the survey measures, the dashboard judges.',
     ],
     files: {
@@ -822,62 +802,20 @@ function buildResults({ payload, all, meta }) {
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char])
 
-/** The static parts of the page: summary, legend, controls. The table body is rendered client-side. */
+/**
+ * The page: summary first, detail on demand. Four views behind one menu (Overview, Issues, Pages,
+ * Compare), a drawer that opens one row in full, and the reading notes behind a "How to read" button.
+ *
+ * Only the comparison section is built here on the server; everything else is drawn by the inline
+ * script from the same `payload`, so the file stays one self-contained, offline HTML page.
+ */
 function render(payload) {
   const s = payload.summary
   const minutes = payload.durationMs ? (payload.durationMs / 60000).toFixed(1) : 'n/a'
-
-  const deviceCards = s.byDevice
-    .map((entry) => {
-      const cell = (label, value, kind) => `<div class="mini"><span>${esc(label)}</span><b class="${kind === 'cls' ? clsClass(value) : msClass(value, kind)}">${esc(value ?? 'n/a')}</b></div>`
-      return `<div class="card"><h3>${esc(entry.device)} <small>${entry.rows} rows</small></h3>
-        <div class="minis">
-          ${cell('Perf', entry.perf, 'score')}${cell('A11y', entry.a11y, 'score')}${cell('BP', entry.bp, 'score')}${cell('SEO', entry.seo, 'score')}
-          ${cell('LCP', entry.lcp, 'lcp')}${cell('TBT', entry.tbt, 'tbt')}${cell('CLS', entry.cls, 'cls')}${cell('INP', entry.inp, 'inp')}${cell('TTFB', entry.ttfb, 'ttfb')}
-        </div></div>`
-    })
-    .join('')
-
-  const worstRows = s.worst
-    .map(
-      (row, index) => `<li><b>${index + 1}.</b> <code>${esc(row.pathname)}</code> <span class="tag">${esc(row.device)}</span>
-        ${row.title ? `<span class="title">${esc(row.title)}</span>` : ''}
-        <em>risk ${row.risk} · perf ${row.perf ?? 'n/a'} · LCP ${fmtMs(row.lcp)} · CLS lab ${fmtCls(row.clsLab)} · CLS journey ${fmtCls(row.cls)} · INP ${fmtMs(row.inp)}</em>
-        ${row.moved ? `<span class="moved">moved: ${esc(row.moved)}${row.clsWhy ? ` - ${esc(row.clsWhy)}` : ''}</span>` : ''}
-        ${row.inpCause ? `<span class="moved">INP: ${esc(row.inpCause)}</span>` : ''}
-        ${row.trace ? `<span class="moved">trace: ${esc(row.trace)} (open in Chrome DevTools &gt; Performance)</span>` : ''}</li>`,
-    )
-    .join('')
-
-  const fixRows = s.fixes
-    .map(
-      (fix) =>
-        `<li><b>${esc(fix.title)}</b> <code>${esc(fix.id)}</code>
-         <span class="count">${fix.pages} of ${fix.pageTotal} pages${fix.rows > fix.pages ? ` <span class="muted">(${fix.rows} page+device rows)</span>` : ''}</span>
-         <em>~${fix.ms.toLocaleString('en-US')} ms · ${fix.kb.toLocaleString('en-US')} KB each</em></li>`,
-    )
-    .join('')
-
-  // The two questions the Lighthouse columns cannot answer: what pushed the layout during the
-  // journey, and what the main thread was doing when input arrived. Both are counted over breached
-  // rows only, so the headline is about pages that need work.
-  const causeRows = s.causes
-    .map(
-      (cause) =>
-        `<li><b>${esc(cause.phase)}</b> <span class="count">${cause.pages} of ${s.pages} pages</span>
-         <em>${esc(cause.means)} · worst journey CLS ${fmtCls(cause.worst)} across ${cause.rows} row(s)</em>
-         <span class="moved">${esc(cause.example ?? '')}</span></li>`,
-    )
-    .join('')
-
-  const frameRows = s.frameCauses
-    .map(
-      (entry) =>
-        `<li><b>${esc(entry.cause)}</b> <span class="count">${entry.pages} of ${s.pages} pages</span>
-         <em>worst INP ${fmtMs(entry.worstInp)} across ${entry.rows} row(s)</em>
-         <span class="moved">${esc(entry.example ?? '')}</span></li>`,
-    )
-    .join('')
+  const ranAt = payload.startedAt ? new Date(payload.startedAt) : new Date(payload.generatedAt)
+  const ranLabel = Number.isNaN(ranAt.getTime())
+    ? 'unknown date'
+    : ranAt.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
   const t = s.traces
   // Rows written before the CDP byte counter existed carry no wire total, so it can legitimately be
@@ -886,30 +824,12 @@ function render(payload) {
   const traceNote = t.recorded
     ? `<b>${t.kept} trace(s) kept</b> · ${fmtBytes(t.bytes)} on ${t.pages} of ${s.pages} pages, from ${t.recorded} journeys recorded
        · ${fmtBytes(t.capturedBytes)} of trace in all${wire}. ${esc(t.openWith)}.`
-    : 'No Chrome traces were recorded in this run (`BSTORE_SURVEY_TRACE=0`).'
+    : `No Chrome traces were recorded in this run (\`${survey.envPrefix}_SURVEY_TRACE=0\`).`
 
-  // --- failed checks, grouped by the category that scored them ---------------------------------
-
-  const CHECK_TITLES = { accessibility: 'Accessibility checks', 'best-practices': 'Best-practice checks', seo: 'SEO checks' }
-  const checkColumns = ['accessibility', 'best-practices', 'seo']
-    .map((category) => {
-      const list = s.checks.filter((check) => check.category === category)
-      const items = list
-        .map(
-          (check) => `<li><b>${esc(check.title)}</b> <code>${esc(check.id)}</code>
-         <span class="count">${check.pages} of ${check.pageTotal} pages</span>
-         <em>${check.rows} page+device rows${check.displayValue ? ` · ${esc(check.displayValue)}` : ''}</em>
-         ${check.elements.length ? `<span class="moved">on e.g. ${check.elements.map((node) => `<code>${esc(node)}</code>`).join(', ')}</span>` : ''}</li>`,
-        )
-        .join('')
-      return `<div><h3>${CHECK_TITLES[category]}</h3><ol>${items || '<li class="sub">No failing check recorded in this run.</li>'}</ol></div>`
-    })
-    .join('')
-
-  // Rows written before `helpers/audit.ts` collected these have to say so, instead of showing an empty
-  // list that reads like a clean bill of health.
+  // Rows written before `helpers/audit.ts` collected failed checks have to say so, instead of showing
+  // an empty list that reads like a clean bill of health.
   const agedNote = s.checksAgedRows
-    ? `<p class="sub"><b>${s.checksAgedRows} of ${s.rows} rows carry no failed-check data.</b> Their Lighthouse JSON was written before the <code>checks</code> field existed, so an empty cell there means <i>not recorded</i>, never <i>nothing failed</i>. Re-running the survey collects it; <code>node scripts/survey-baseline.mjs --backfill-live</code> rebuilds it from the reports already on disk without measuring anything.</p>`
+    ? `<p class="note-box"><b>${s.checksAgedRows} of ${s.rows} rows carry no failed-check data.</b> Their Lighthouse JSON was written before the <code>checks</code> field existed, so an empty list there means <i>not recorded</i>, never <i>nothing failed</i>. Re-running the survey collects it; <code>node scripts/survey-baseline.mjs --backfill-live</code> rebuilds it from the reports already on disk without measuring anything.</p>`
     : ''
 
   // --- the pinned-baseline comparison ----------------------------------------------------------
@@ -921,509 +841,852 @@ function render(payload) {
     if (['perf', 'a11y', 'bp', 'seo'].includes(key)) return String(Math.round(value))
     return Number(value).toLocaleString('en-US')
   }
-  const comparisonHead = c
-    ? `<p class="sub">Against the baseline captured ${esc(c.capturedAt ?? 'unknown')} - ${c.rowsMatched} of ${c.rowsTotal} rows matched by page and device. Source run: ${esc(c.sourceRun?.startedAt ?? 'unknown')}.</p>`
-    : ''
   /**
-   * The floors every colour below is judged against, printed next to the colours. A delta of 300 ms on
-   * lab LCP looks like progress and is nothing: unchanged code moved 259 ms between runs at p75.
+   * The floors every colour in the comparison is judged against, printed next to the colours. A delta
+   * of 300 ms on lab LCP looks like progress and is nothing: unchanged code moved 259 ms between runs
+   * at p75.
    */
   const noiseLine = Object.entries(payload.noise ?? {})
     .filter(([, floor]) => Array.isArray(floor))
-    .map(([key, floor]) => `${METRIC_LABELS[key] ?? key} ${floor[0] === 0 ? 'did not move at all' : `p75 ${fmtValue(key, floor[0])} / p95 ${fmtValue(key, floor[1])}`}`)
-    .join(' - ')
-  const noiseNote = c
-    ? `<p class="sub">Measured on this machine across three runs of <b>unchanged</b> code, so a delta inside these numbers is not progress: ${noiseLine}.
-       Journey INP, journey CLS and journey TTFB have no measured floor - only one run's per-row files survive a re-run - so a delta there is labelled <span class="lv unknown">noise unmeasured</span> instead of coloured.
-       A row missing a number on either side is left out of that metric's count, so the Rows column shows how much of the run was actually comparable.</p>`
-    : ''
-  const baselineMissing = `<p class="sub">No pinned baseline is available, so nothing here is a before/after. Capture the current run with <code>node scripts/survey-baseline.mjs</code> - it copies <code>survey-results/data</code> aside into <code>survey-baseline/</code>, which survives the next run wiping <code>survey-results/</code> - and this section then shows what changed per page and per metric.</p>`
-  const comparisonTable = c
-    ? `<table class="cmp"><thead><tr><th>Metric</th><th>Rows</th><th>Improved</th><th>Regressed</th><th>Within noise</th><th>Beyond p95</th><th>Band flips</th><th>Largest move</th></tr></thead><tbody>${c.metrics
-        .map(
-          (m) => `<tr>
-        <td><b>${esc(m.label)}</b></td>
-        <td class="num">${m.rows}</td>
-        <td class="num up">${m.improved}</td>
-        <td class="num down">${m.regressed}</td>
-        <td class="num">${m.withinNoise}</td>
-        <td class="num">${m.signal}</td>
-        <td class="num">${m.bandFlips}</td>
-        <td>${
-          m.best || m.worst
-            ? [m.best ? `best ${esc(m.best.pathname)} [${esc(m.best.device)}] ${fmtValue(m.key, m.best.from)} &rarr; ${fmtValue(m.key, m.best.to)}` : '', m.worst ? `worst ${esc(m.worst.pathname)} [${esc(m.worst.device)}] ${fmtValue(m.key, m.worst.from)} &rarr; ${fmtValue(m.key, m.worst.to)}` : '']
-                .filter(Boolean)
-                .join(' · ')
-            : 'no numeric pair to compare'
-        }${m.unmeasured ? `<span class="muted"> (${m.unmeasured} rows with noise unmeasured)</span>` : ''}</td>
-      </tr>`,
-        )
-        .join('')}</tbody></table>`
-    : ''
-  const comparisonChecks = c
-    ? c.checksComparable
-      ? (() => {
-          const gone = c.checks.filter((check) => check.status === 'gone')
-          const fewer = c.checks.filter((check) => check.status === 'fewer')
-          const more = c.checks.filter((check) => check.status === 'more')
-          const added = c.checks.filter((check) => check.status === 'new')
-          const line = (check, note) => `<li><b>${esc(check.title)}</b> <code>${esc(check.id)}</code> <span class="count">${check.before} &rarr; ${check.after} pages</span> <em>${note}</em></li>`
-          return `<ol>${
-            [
-              ...gone.map((check) => line(check, 'fixed - no page fails this check any more')),
-              ...fewer.map((check) => line(check, 'partly fixed')),
-              ...more.map((check) => line(check, 'worse: it now affects more pages')),
-              ...added.map((check) => line(check, 'new failure in this run')),
-            ].join('') || `<li class="sub">Every failed check is on the same page count as the baseline. a11y, bp and seo scores moved by zero between runs of unchanged code, so this line is not noise.</li>`
-          }</ol>`
-        })()
-      : `<p class="sub">The failed-check comparison is unavailable: ${c.rowsWithoutCheckData} of ${c.rowsTotal} rows in this run and ${c.baselineRowsWithoutCheckData} baseline rows carry no \`checks\` field. Re-run the survey to collect them.</p>`
-    : ''
-  const pageDiff = c
-    ? `<p class="sub">Pages only in this run: ${c.pagesAdded.length ? c.pagesAdded.map((p) => `<code>${esc(p.pathname)}</code> <span class="tag">${esc(p.device)}</span>`).join(' ') : 'none'}. Pages only in the baseline: ${c.pagesRemoved.length ? c.pagesRemoved.map((p) => `<code>${esc(p.pathname)}</code> <span class="tag">${esc(p.device)}</span>`).join(' ') : 'none'}.</p>`
-    : ''
+    .map(([key, floor]) => `<li><b>${esc(METRIC_LABELS[key] ?? key)}</b> ${floor[0] === 0 ? 'did not move at all' : `p75 ${fmtValue(key, floor[0])} · p95 ${fmtValue(key, floor[1])}`}</li>`)
+    .join('')
+  const compareBody = c
+    ? (() => {
+        const head = `<p class="lede">Against the baseline captured <b>${esc(c.capturedAt ?? 'unknown')}</b> · ${c.rowsMatched} of ${c.rowsTotal} rows matched by page and device · source run ${esc(c.sourceRun?.startedAt ?? 'unknown')}.</p>`
+        const noise = `<details class="fold"><summary>How big must a change be to count? (measured noise)</summary>
+          <p>Measured ${NOISE_PROVENANCE}, so a change inside these numbers is not progress:</p>
+          <ul class="noise">${noiseLine}</ul>
+          <p>Journey INP, journey CLS and journey TTFB have no measured floor - only one run's per-row files survive a re-run - so a change there is labelled <span class="lv unknown">noise unmeasured</span> instead of coloured. A row missing a number on either side is left out of that metric's count, so the Rows column shows how much of the run was actually comparable.</p>
+        </details>`
+        const table = `<div class="tablewrap"><table class="cmp"><thead><tr><th>Metric</th><th class="r">Rows</th><th class="r">Improved</th><th class="r">Regressed</th><th class="r">Within noise</th><th class="r">Beyond p95</th><th class="r">Band flips</th><th>Largest move</th></tr></thead><tbody>${c.metrics
+          .map(
+            (m) => `<tr>
+          <td><b>${esc(m.label)}</b></td>
+          <td class="r">${m.rows}</td>
+          <td class="r up">${m.improved}</td>
+          <td class="r down">${m.regressed}</td>
+          <td class="r">${m.withinNoise}</td>
+          <td class="r">${m.signal}</td>
+          <td class="r">${m.bandFlips}</td>
+          <td class="small">${
+            m.best || m.worst
+              ? [m.best ? `best ${esc(m.best.pathname)} [${esc(m.best.device)}] ${fmtValue(m.key, m.best.from)} &rarr; ${fmtValue(m.key, m.best.to)}` : '', m.worst ? `worst ${esc(m.worst.pathname)} [${esc(m.worst.device)}] ${fmtValue(m.key, m.worst.from)} &rarr; ${fmtValue(m.key, m.worst.to)}` : '']
+                  .filter(Boolean)
+                  .join('<br>')
+              : '<span class="muted">no numeric pair to compare</span>'
+          }${m.unmeasured ? `<span class="muted"> (${m.unmeasured} rows with noise unmeasured)</span>` : ''}</td>
+        </tr>`,
+          )
+          .join('')}</tbody></table></div>`
+        const checks = c.checksComparable
+          ? (() => {
+              const line = (check, note, cls) => `<li><span class="lv ${cls}">${note}</span> <b>${esc(check.title)}</b> <code>${esc(check.id)}</code> <span class="muted">${check.before} &rarr; ${check.after} pages</span></li>`
+              const items = [
+                ...c.checks.filter((x) => x.status === 'gone').map((x) => line(x, 'fixed', 'signal')),
+                ...c.checks.filter((x) => x.status === 'fewer').map((x) => line(x, 'partly fixed', 'signal')),
+                ...c.checks.filter((x) => x.status === 'more').map((x) => line(x, 'worse', 'possible')),
+                ...c.checks.filter((x) => x.status === 'new').map((x) => line(x, 'new failure', 'possible')),
+              ].join('')
+              return items ? `<ul class="plain">${items}</ul>` : `<p class="muted">Every failed check is on the same page count as the baseline. a11y, bp and seo scores moved by zero between runs of unchanged code, so this line is not noise.</p>`
+            })()
+          : `<p class="muted">The failed-check comparison is unavailable: ${c.rowsWithoutCheckData} of ${c.rowsTotal} rows in this run and ${c.baselineRowsWithoutCheckData} baseline rows carry no <code>checks</code> field. Re-run the survey to collect them.</p>`
+        const pageList = (list) => (list.length ? list.map((p) => `<code>${esc(p.pathname)}</code> <span class="chip">${esc(p.device)}</span>`).join(' ') : '<span class="muted">none</span>')
+        const pages = `<p>Only in this run: ${pageList(c.pagesAdded)}</p><p>Only in the baseline: ${pageList(c.pagesRemoved)}</p>`
+        return `${head}${noise}<h3>Per metric</h3>${table}
+          <div class="two"><div class="panel"><h3>Failed checks that changed</h3>${checks}</div><div class="panel"><h3>Which pages the survey found</h3>${pages}</div></div>
+          <p class="muted small">Per-page changes are in each page's detail panel (Pages &rarr; click a row) and in the Change column.</p>`
+      })()
+    : `<div class="empty"><h3>No pinned baseline yet</h3><p>Nothing here is a before/after. Capture the current run with <code>node scripts/survey-baseline.mjs</code> - it copies <code>${esc(survey.output.results)}/data</code> aside into <code>${esc(survey.output.baseline)}/</code>, which survives the next run wiping <code>${esc(survey.output.results)}/</code> - and this view then shows what changed per page and per metric.</p></div>`
 
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BStore survey - every page, every metric</title>
+<title>${esc(survey.brand.title)}</title>
 <style>
-  :root { color-scheme: light dark; --line: #d8dee7; --fg: #12161d; --muted: #5a6472;
-    --good: #0f7b3f; --good-bg: #e2f5e9; --warn: #8a5300; --warn-bg: #fdeccd; --bad: #a2101c; --bad-bg: #fbdcdc; }
+  :root { color-scheme: light;
+    --bg: #f4f5f7; --surface: #ffffff; --surface-2: #f8f9fb; --line: #e2e6eb; --line-2: #cfd5dd;
+    --fg: #14181f; --muted: #5b6574; --accent: #2f5bd3; --accent-bg: #e8eefc;
+    --good: #0b7a35; --good-bg: #e3f5ea; --good-bar: #0aac23;
+    --warn: #8a5300; --warn-bg: #fdf0d5; --warn-bar: #fbb315;
+    --bad: #b3141f; --bad-bg: #fde2e2; --bad-bar: #dc3c3d;
+    --na: #6b7480; --na-bg: #eef0f3; --na-bar: #cdd3da;
+    --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08); }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark;
+      --bg: #101317; --surface: #191d23; --surface-2: #1f242b; --line: #2b313a; --line-2: #3a414c;
+      --fg: #e8ebef; --muted: #9aa4b2; --accent: #8fb0ff; --accent-bg: #1f2a44;
+      --good: #6fd38a; --good-bg: #12301d; --good-bar: #0aac23;
+      --warn: #f5c060; --warn-bg: #3a2a0c; --warn-bar: #fbb315;
+      --bad: #ff8a8a; --bad-bg: #3d1517; --bad-bar: #dc3c3d;
+      --na: #9aa4b2; --na-bg: #262b33; --na-bar: #474f5a;
+      --shadow: none; }
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 ui-sans-serif, system-ui, "Segoe UI", sans-serif; color: var(--fg); background: #f6f7f9; }
-  header, main, section { padding: 0 20px; max-width: 1680px; margin: 0 auto; }
-  h1 { font-size: 21px; margin: 18px 0 4px; }
-  h2 { font-size: 15px; margin: 22px 0 8px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-  h3 { font-size: 14px; margin: 0 0 6px; }
-  .sub { color: var(--muted); margin: 0 0 14px; }
-  .warn-box { border: 1px solid #e3c98a; background: #fdf6e3; border-radius: 8px; padding: 10px 14px; margin: 0 0 18px; }
-  .warn-box b { color: #7a5a12; }
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-  .card small { color: var(--muted); font-weight: 500; }
-  .minis { display: flex; flex-wrap: wrap; gap: 6px; }
-  .mini { display: flex; flex-direction: column; min-width: 62px; border-radius: 6px; padding: 4px 8px; border: 1px solid var(--line); }
-  .mini span { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-  .mini b { font-size: 15px; }
-  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
-  ol { margin: 0; padding-left: 18px; }
-  li { margin: 0 0 8px; }
-  li em { display: block; color: var(--muted); font-style: normal; font-size: 12.5px; }
-  .moved { font-size: 12px; color: #8a5300; }
-  .why, .when { font-size: 12px; max-width: 340px; }
-  .when div, .why div { white-space: nowrap; }
-  .why b { font-size: 12px; }
-  .trace-cell { font-size: 12px; white-space: nowrap; }
-  .trace-cell .how { display: block; color: var(--muted); font-size: 11px; white-space: normal; max-width: 150px; }
-  .trace-cell a { color: #0b57d0; }
-  .why-box { border: 1px solid #cdd7e3; background: #eef3fa; border-radius: 8px; padding: 10px 14px; margin: 0 0 18px; }
-  .why-box b { color: #1d3a5f; }
-  code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-  .tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; font-size: 11px; color: var(--muted); }
-  .title { color: var(--muted); font-size: 12px; }
-  .count { font-weight: 700; margin-left: 4px; }
-  .muted { color: var(--muted); font-weight: 500; }
-  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0 10px; }
-  .controls select { padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: #fff; font: inherit; }
-  .tabs button { padding: 5px 11px; margin-right: 4px; border: 1px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer; font: inherit; }
-  .tabs button[aria-pressed="true"] { background: var(--fg); color: #fff; border-color: var(--fg); }
-  .tablewrap { background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: auto; margin-bottom: 30px; max-height: 78vh; }
+  html { scroll-padding-top: 120px; }
+  body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: var(--bg); }
+  a { color: var(--accent); }
+  code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
+  h2 { font-size: 18px; margin: 0 0 4px; }
+  h3 { font-size: 14px; margin: 18px 0 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .lede { color: var(--muted); margin: 0 0 16px; }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 0 24px; }
+
+  /* top bar */
+  .top { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .top .wrap { display: flex; align-items: center; gap: 24px; min-height: 60px; flex-wrap: wrap; }
+  .brand { display: flex; flex-direction: column; line-height: 1.25; padding: 8px 0; }
+  .brand b { font-size: 16px; }
+  .brand span { font-size: 12px; color: var(--muted); }
+  nav.views { display: flex; gap: 2px; flex: 1; }
+  nav.views a { text-decoration: none; color: var(--muted); font-weight: 600; padding: 19px 12px 17px; border-bottom: 3px solid transparent; }
+  nav.views a:hover { color: var(--fg); }
+  nav.views a[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); }
+  nav.views .badge { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--bad-bg); color: var(--bad); font-size: 11px; text-align: center; }
+  button.ghost { font: inherit; font-weight: 600; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button.ghost:hover { border-color: var(--line-2); }
+
+  main { padding: 24px 0 60px; }
+  .view[hidden] { display: none; }
+  .view-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+
+  /* segmented device switch */
+  .seg { display: inline-flex; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+  .seg button { font: inherit; border: 0; background: transparent; color: var(--muted); padding: 5px 14px; border-radius: 7px; cursor: pointer; font-weight: 600; }
+  .seg button[aria-pressed="true"] { background: var(--fg); color: var(--surface); }
+
+  /* cards */
+  .grid { display: grid; gap: 14px; }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+  .scores { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-top: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+  .kpi-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .kpi-name { font-weight: 700; font-size: 15px; }
+  .kpi-long { color: var(--muted); font-size: 12px; }
+  .kpi-src { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  .kpi-value { display: flex; align-items: center; gap: 10px; margin: 10px 0 2px; }
+  .kpi-value b { font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .kpi-what { font-size: 12px; color: var(--muted); margin: 0 0 12px; }
+  .pass { font-size: 13px; margin-top: 8px; }
+  .pass b { font-size: 15px; }
+  .segbar { display: flex; gap: 2px; height: 8px; margin-top: 4px; }
+  .segbar span { border-radius: 4px; min-width: 2px; }
+  .segbar .good { background: var(--good-bar); } .segbar .warn { background: var(--warn-bar); }
+  .segbar .bad { background: var(--bad-bar); } .segbar .na { background: var(--na-bar); }
+  .seglegend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .score-row { display: flex; align-items: baseline; justify-content: space-between; }
+  .score-row b { font-size: 26px; font-variant-numeric: tabular-nums; }
+
+  /* status chips: colour always travels with an icon and a word */
+  .st { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 9px; white-space: nowrap; }
+  .st.good { background: var(--good-bg); color: var(--good); }
+  .st.warn { background: var(--warn-bg); color: var(--warn); }
+  .st.bad { background: var(--bad-bg); color: var(--bad); }
+  .st.na { background: var(--na-bg); color: var(--na); }
+  .ic { font-size: 11px; }
+  .ic.good { color: var(--good); } .ic.warn { color: var(--warn); } .ic.bad { color: var(--bad); } .ic.na { color: var(--na); }
+  .chip { display: inline-block; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; background: var(--surface); }
+
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; margin-top: 14px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px 18px 14px; box-shadow: var(--shadow); }
+  .panel-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .panel-head a { font-size: 13px; font-weight: 600; text-decoration: none; }
+  ul.plain { list-style: none; margin: 0; padding: 0; }
+  ul.plain li { padding: 8px 0; border-top: 1px solid var(--line); }
+  ul.plain li:first-child { border-top: 0; }
+  .click { cursor: pointer; }
+  .click:hover { background: var(--surface-2); }
+  .li-row { display: flex; gap: 10px; align-items: flex-start; }
+  .li-row .grow { flex: 1; min-width: 0; }
+  .li-sub { font-size: 12px; color: var(--muted); }
+
+  /* by-device table + compare table */
   table { border-collapse: collapse; width: 100%; }
-  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: middle; }
-  thead th { position: sticky; top: 0; background: #eef1f5; z-index: 2; font-size: 12px; white-space: nowrap; }
-  thead tr.groups th { top: 0; background: #e3e8ee; text-transform: uppercase; letter-spacing: .05em; font-size: 11px; color: #35404f; border-right: 2px solid #fff; }
-  thead tr.cols2 th { top: 27px; cursor: pointer; }
-  thead tr.cols2 th.sorted::after { content: " " attr(mark); color: var(--bad); }
-  tbody tr:hover { background: #f7fafc; }
-  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .good { background: var(--good-bg); color: var(--good); font-weight: 700; }
-  .warn { background: var(--warn-bg); color: var(--warn); font-weight: 700; }
-  .bad { background: var(--bad-bg); color: var(--bad); font-weight: 800; }
-  .na { color: var(--muted); }
-  img.thumb { display: block; width: 108px; height: 86px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
-  .page { max-width: 300px; }
-  .page a { color: var(--fg); text-decoration: none; border-bottom: 1px dotted var(--muted); }
-  .page a:hover { color: #0b57d0; }
-  .fixes { font-size: 12px; max-width: 380px; }
-  .fixes div { margin: 0 0 2px; }
-  .fixes .sav { color: var(--bad); font-weight: 700; }
-  .note { font-size: 11.5px; color: #8a5300; }
-  table.cmp { background: #fff; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
-  table.cmp th, table.cmp td { padding: 5px 8px; }
-  table.cmp thead th { position: static; background: #eef1f5; }
-  td.up { color: var(--good); font-weight: 700; }
-  td.down { color: var(--bad); font-weight: 700; }
-  .lv { display: inline-block; border-radius: 4px; padding: 0 6px; font-size: 11px; font-weight: 700; white-space: nowrap; }
-  .lv.signal { background: #dbe7f5; color: #1d3a5f; }
+  th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; background: var(--surface-2); }
+  td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+  td.up { color: var(--good); font-weight: 700; } td.down { color: var(--bad); font-weight: 700; }
+  .tablewrap { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: auto; box-shadow: var(--shadow); }
+  .v { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; border-radius: 6px; padding: 2px 7px; display: inline-block; min-width: 54px; text-align: right; }
+  .v.good { background: var(--good-bg); color: var(--good); }
+  .v.warn { background: var(--warn-bg); color: var(--warn); }
+  .v.bad { background: var(--bad-bg); color: var(--bad); }
+  .v.na { background: transparent; color: var(--na); font-weight: 500; }
+
+  /* issues */
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .filters select, .filters input[type="search"] { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--fg); }
+  .filters label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .group-title { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 8px; }
+  details.issue { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--na-bar); border-radius: 10px; margin-bottom: 8px; box-shadow: var(--shadow); }
+  details.issue.bad { border-left-color: var(--bad-bar); }
+  details.issue.warn { border-left-color: var(--warn-bar); }
+  details.issue summary { list-style: none; display: grid; grid-template-columns: 22px 1fr auto auto; gap: 4px 14px; align-items: center; padding: 12px 16px; cursor: pointer; }
+  details.issue summary::-webkit-details-marker { display: none; }
+  details.issue summary .t { font-weight: 700; }
+  details.issue summary .m { grid-column: 2; font-size: 12.5px; color: var(--muted); }
+  details.issue .count { text-align: right; white-space: nowrap; }
+  details.issue .count b { font-size: 18px; }
+  details.issue .devs { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; max-width: 260px; }
+  details.issue[open] summary { border-bottom: 1px solid var(--line); }
+  .issue-body { padding: 12px 16px 14px 52px; }
+  .issue-body .ex { font-size: 13px; margin: 0 0 10px; }
+  .affected { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .affected table td, .affected table th { padding: 5px 10px; font-size: 13px; }
+
+  /* pages table */
+  .pages-table thead th { position: sticky; top: 0; z-index: 2; cursor: pointer; user-select: none; }
+  .pages-table thead th[aria-sort="descending"]::after { content: " \\25BC"; color: var(--accent); }
+  .pages-table thead th[aria-sort="ascending"]::after { content: " \\25B2"; color: var(--accent); }
+  .pages-table tbody tr { cursor: pointer; }
+  .pages-table tbody tr:hover, .pages-table tbody tr:focus { background: var(--surface-2); outline: none; }
+  .pages-table .pg { display: flex; align-items: center; gap: 10px; min-width: 260px; }
+  .pages-table img { width: 56px; height: 40px; object-fit: cover; object-position: top; border-radius: 4px; border: 1px solid var(--line); background: var(--surface-2); flex: none; }
+  .pages-table .pg-t { font-size: 12px; color: var(--muted); max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tablewrap.tall { max-height: calc(100vh - 210px); }
+  .risk { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .delta-cell { font-size: 12px; white-space: nowrap; }
+  .delta-cell .better { color: var(--good); font-weight: 700; } .delta-cell .worse { color: var(--bad); font-weight: 700; }
+
+  /* drawer */
+  .scrim { position: fixed; inset: 0; background: rgba(10,14,20,.35); z-index: 40; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 100vw); background: var(--surface); z-index: 50; border-left: 1px solid var(--line); overflow: auto; box-shadow: -8px 0 24px rgba(0,0,0,.12); }
+  .scrim[hidden], .drawer[hidden] { display: none; }
+  .d-head { position: sticky; top: 0; background: var(--surface); border-bottom: 1px solid var(--line); padding: 14px 20px; display: flex; gap: 10px; align-items: flex-start; z-index: 1; }
+  .d-head .grow { flex: 1; min-width: 0; }
+  .d-head code { font-size: 15px; font-weight: 700; word-break: break-all; }
+  .d-body { padding: 4px 20px 30px; }
+  .d-shot { width: 100%; max-height: 260px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 8px; margin-top: 14px; background: var(--surface-2); }
+  .d-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .d-links a { font-size: 13px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+  .tile { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .tile > span { display: block; font-size: 11px; color: var(--muted); }
+  .tile > div { margin-top: 2px; }
+  .tile .st { font-size: 11px; padding: 0 7px; white-space: normal; }
+  .tile b { font-size: 17px; font-variant-numeric: tabular-nums; }
+  .tile.good { border-color: var(--good-bar); } .tile.warn { border-color: var(--warn-bar); } .tile.bad { border-color: var(--bad-bar); }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; font-size: 13px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; word-break: break-word; }
+  .lv { display: inline-block; font-size: 11px; border-radius: 4px; padding: 0 6px; font-weight: 700; white-space: nowrap; }
+  .lv.signal { background: var(--accent-bg); color: var(--accent); }
   .lv.possible { background: var(--warn-bg); color: var(--warn); }
-  .lv.noise { background: #eceff3; color: var(--muted); }
-  .lv.unknown { background: #eceff3; color: var(--muted); border: 1px dashed #b9c3cf; }
-  .lv.same { background: transparent; color: var(--muted); font-weight: 500; }
-  .delta { font-size: 12px; max-width: 240px; white-space: nowrap; }
-  .delta div { margin: 0 0 1px; }
-  .delta .was { color: var(--muted); }
-  .delta .better { color: var(--good); }
-  .delta .worse { color: var(--bad); }
-  td.num .how { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); white-space: normal; max-width: 150px; }
-  .chk { font-size: 12px; max-width: 420px; }
-  .chk div { margin: 0 0 2px; }
-  .chk .gone { color: var(--good); }
-  .chk .new { color: var(--bad); font-weight: 700; }
-  footer { padding-bottom: 40px; color: var(--muted); font-size: 12.5px; }
-  .legend span { display: inline-block; padding: 1px 8px; border-radius: 4px; margin-right: 6px; }
+  .lv.noise, .lv.same { background: var(--na-bg); color: var(--na); }
+  .lv.unknown { background: var(--na-bg); color: var(--na); border: 1px dashed var(--line-2); }
+  .els code { display: block; margin: 2px 0; color: var(--muted); word-break: break-all; }
+
+  /* help dialog + folds */
+  dialog { border: 1px solid var(--line); border-radius: 14px; padding: 0; width: min(760px, 94vw); background: var(--surface); color: var(--fg); }
+  dialog::backdrop { background: rgba(10,14,20,.4); }
+  .dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); }
+  .dlg-body { padding: 4px 20px 20px; }
+  .dlg-body p { margin: 10px 0; }
+  details.fold { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; margin: 0 0 14px; }
+  details.fold summary { cursor: pointer; font-weight: 600; }
+  ul.noise { columns: 2; font-size: 13px; }
+  .note-box { background: var(--warn-bg); color: var(--fg); border-radius: 10px; padding: 10px 14px; }
+  .empty { background: var(--surface); border: 1px dashed var(--line-2); border-radius: 12px; padding: 18px 22px; }
+  .legend-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  @media (max-width: 720px) {
+    .wrap { padding: 0 14px; }
+    nav.views { order: 3; width: 100%; overflow-x: auto; }
+    nav.views a { padding: 10px 10px 8px; }
+    .two { grid-template-columns: 1fr; }
+    details.issue summary { grid-template-columns: 22px 1fr; }
+    details.issue .count, details.issue .devs { grid-column: 2; justify-content: flex-start; text-align: left; }
+    .issue-body { padding-left: 16px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>BStore storefront survey - every page, every metric</h1>
-  <p class="sub">
-    ${esc(payload.baseURL)} · ${s.rows} rows · ${s.pages} pages · ${esc(payload.devices.join(' + '))} ·
-    ${minutes} min · generated ${esc(payload.generatedAt)}
-  </p>
-  <div class="warn-box">
-    <b>How to read these numbers.</b>
-    The Lighthouse columns are <b>lab data under a simulated slow phone</b>: Moto G Power class CPU (4x slowdown),
-    150&nbsp;ms RTT and 1.6&nbsp;Mbps, cold cache, one navigation - not what a visitor on your machine experienced.
-    The <i>journey</i> columns (INP, CLS after scrolling, TTFB) are <b>this machine, unthrottled, warm</b>, measured
-    while a Playwright page scrolled and clicked: the click is a <b>generic theme toggle, not a shopper's
-    interaction</b>, so INP here is a floor, not a field measurement. Neither column is CrUX field data.
+<header class="top">
+  <div class="wrap">
+    <div class="brand"><b>${esc(survey.brand.label)}</b><span>${esc(payload.baseURL)} · ${s.pages} pages × ${payload.devices.length} devices · ${esc(ranLabel)} · ${minutes} min</span></div>
+    <nav class="views" aria-label="Views">
+      <a href="#overview" data-view="overview">Overview</a>
+      <a href="#issues" data-view="issues">Issues <span class="badge" id="issue-count"></span></a>
+      <a href="#pages" data-view="pages">Pages</a>
+      <a href="#compare" data-view="compare">Compare</a>
+    </nav>
+    <button class="ghost" id="help-open" type="button">&#9432; How to read</button>
   </div>
-  <div class="why-box">
-    <b>What the attribution columns are.</b> <i>CLS when / CLS why</i> come from the collector watching the page
-    while the journey ran: it notes every image that loaded, webfont that applied, block of nodes that was
-    inserted and scroll sample, then attaches the most likely one to each shift (<code>phase</code>,
-    <code>why</code>, and the gap to every candidate in <code>near</code>). <i>INP script</i> names what the
-    Long Animation Frames recorded during the slow interaction. Both are evidence ranked by cause, not
-    measurements - and where a row keeps a <b>Chrome trace</b>, that trace is the raw record of the same
-    journey, openable in Chrome DevTools &gt; Performance.
-  </div>
-  <p class="legend">
-    <span class="good">good</span><span class="warn">needs improvement</span><span class="bad">poor</span>
-    <span class="na">n/a - not measured</span>
-    targets: LCP 2500/4000 ms · CLS 0.1/0.25 · INP 200/500 ms · TTFB 800/1800 ms · FCP 1800/3000 ms ·
-    TBT 200/600 ms · SI 3400/5800 ms · scores 90/50
-  </p>
 </header>
 
-<section>
-  <h2>Averages by device</h2>
-  <div class="cards">${deviceCards}</div>
-</section>
+<main class="wrap">
+  <section class="view" id="v-overview" aria-label="Overview">
+    <div class="view-head">
+      <div><h2>Core Web Vitals</h2><p class="lede">Share of measured rows inside Google's good targets. Big number = 75th percentile of these lab and journey measurements - not CrUX field data from real visitors.</p></div>
+      <div class="seg" id="ov-device" role="group" aria-label="Device"></div>
+    </div>
+    <div class="grid kpis" id="ov-kpis"></div>
+    <div class="grid scores" id="ov-scores"></div>
+    <div class="two">
+      <div class="panel"><div class="panel-head"><h3>Top issues</h3><a href="#issues">All issues &rarr;</a></div><ul class="plain" id="ov-issues"></ul></div>
+      <div class="panel"><div class="panel-head"><h3>Worst pages</h3><a href="#pages">All pages &rarr;</a></div><ul class="plain" id="ov-worst"></ul></div>
+    </div>
+    <h3>By device</h3>
+    <div class="tablewrap" id="ov-devices"></div>
+  </section>
 
-<section class="cols">
-  <div>
-    <h2>5 worst rows (worst first = most Google-target breaches)</h2>
-    <ol>${worstRows}</ol>
-  </div>
-  <div>
-    <h2>Most common fixes across all pages</h2>
-    <ol>${fixRows || '<li>Lighthouse named no priced fix on any page.</li>'}</ol>
-  </div>
-</section>
+  <section class="view" id="v-issues" aria-label="Issues" hidden>
+    <div class="view-head">
+      <div><h2>Issues</h2><p class="lede">Every problem once, with how many pages it hits. Open one to see where it happens and click a page for its details.</p></div>
+      <div class="seg" id="is-device" role="group" aria-label="Device"></div>
+    </div>
+    ${agedNote}
+    <div id="issues-list"></div>
+  </section>
 
-<section class="cols">
-  <div>
-    <h2>Why the layout moved (journey attribution, breaches only)</h2>
-    <ol>${causeRows || '<li>No journey breached CLS 0.1 in this run, so there was nothing to attribute.</li>'}</ol>
-  </div>
-  <div>
-    <h2>What the browser was busy with (Long Animation Frames, INP &gt; 200 ms)</h2>
-    <ol>${frameRows || '<li>No journey breached INP 200 ms on this machine, so no interaction was slow enough to blame.</li>'}</ol>
-    <p class="sub">${traceNote}</p>
-  </div>
-</section>
+  <section class="view" id="v-pages" aria-label="Pages" hidden>
+    <div class="view-head">
+      <div><h2>Pages</h2><p class="lede">One row per page per device. Click a column to sort, click a row for the full detail.</p></div>
+    </div>
+    <div class="filters">
+      <select id="f-device" aria-label="Device"><option value="">All devices</option>${payload.devices.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select>
+      <select id="f-type" aria-label="Page type"><option value="">All page types</option>${['home', 'catalog', 'product', 'static'].map((x) => `<option value="${x}">${x}</option>`).join('')}</select>
+      <input type="search" id="f-text" placeholder="Search /products/..." aria-label="Search pages">
+      <label><input type="checkbox" id="f-failing"> Only pages failing a Core Web Vital</label>
+      <span class="muted small" id="f-count"></span>
+    </div>
+    <div class="tablewrap tall"><table class="pages-table" id="pages-table"><thead></thead><tbody></tbody></table></div>
+  </section>
 
-<section>
-  <h2>Failed accessibility, best-practice and SEO checks</h2>
-  <p class="sub">
-    Every audit below scored under 0.9 on at least one row, listed with the number of pages it affects.
-    These are pass/fail rules, not timings: <code>meta-description</code> on 49 of 49 pages is one fix in
-    one component, and the same audit on 3 pages is trivia. Counts are distinct pages, so a
-    <code>--all</code> run of the same page on three devices says "49 of 49", not "147 of 147".
-    The <i>Fixes</i> column in the table stays Lighthouse-priced performance work; these have no price tag.
-  </p>
-  ${agedNote}
-  <div class="cols">${checkColumns}</div>
-</section>
-
-<section>
-  <h2>Change vs the pinned baseline</h2>
-  ${c ? comparisonHead + noiseNote + comparisonTable : baselineMissing}
-  ${c
-    ? `<div class="cols">
-        <div><h3>Failed checks that changed</h3>${comparisonChecks}</div>
-        <div><h3>Which pages the census found</h3>${pageDiff}</div>
-      </div>`
-    : ''}
-</section>
-
-<main>
-  <div class="controls">
-    <label>Device <select id="f-device"><option value="">all</option>${payload.devices.map((d) => `<option>${esc(d)}</option>`).join('')}</select></label>
-    <label>Page type <select id="f-type"><option value="">all</option>${['home', 'catalog', 'product', 'static'].map((t) => `<option>${t}</option>`).join('')}</select></label>
-    <label>Search <input id="f-text" placeholder="/products/..." style="padding:5px 8px;border:1px solid var(--line);border-radius:6px"></label>
-    <span class="tabs" id="tabs"></span>
-    <span class="sub" id="count"></span>
-  </div>
-  <div class="tablewrap"><table id="t"><thead></thead><tbody></tbody></table></div>
+  <section class="view" id="v-compare" aria-label="Compare" hidden>
+    <div class="view-head"><div><h2>Compare with baseline</h2></div></div>
+    ${compareBody}
+  </section>
 </main>
 
-<footer>
-  <p>Reproduce with <code>npm run survey:all</code> (mobile), <code>--tablet</code>, <code>--desktop</code> or <code>--all</code>.
-  One page at a time against a fresh <code>npm run build</code>; nothing is cached and nothing is uploaded.
-  Rows are one page per device. A row with <code>n/a</code> in the Lighthouse columns had no report written for it.</p>
-  <p>Every number on this page, plus the whole attribution (all Long Animation Frames, every shift's
-  evidence, every priced audit finding), is also machine-readable in <code>survey-results.json</code> beside this file.</p>
-  <p>Full Lighthouse reports live in <code>survey-results/reports/</code>, the raw per-page rows in
-  <code>survey-results/data/</code>, the Chrome traces in <code>survey-results/traces/</code>. This file is generated by
-  <code>scripts/survey.mjs</code> and is git-ignored.</p>
-</footer>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="Page detail" role="dialog" aria-modal="true">
+  <div class="d-head">
+    <div class="grow" id="d-title"></div>
+    <button class="ghost" type="button" id="d-prev" title="Previous row (k)">&#8249;</button>
+    <button class="ghost" type="button" id="d-next" title="Next row (j)">&#8250;</button>
+    <button class="ghost" type="button" id="d-close" title="Close (Esc)">&#10005;</button>
+  </div>
+  <div class="d-body" id="d-body"></div>
+</aside>
+
+<dialog id="help">
+  <div class="dlg-head"><b>How to read this dashboard</b><button class="ghost" type="button" id="help-close">Close</button></div>
+  <div class="dlg-body">
+    <h3>Two kinds of numbers</h3>
+    <p><b>Lab (Lighthouse):</b> LCP, CLS lab, FCP, TBT, Speed Index and the four scores. Measured under a <b>simulated slow phone</b>: Moto G Power class CPU (4x slowdown), 150&nbsp;ms RTT and 1.6&nbsp;Mbps, cold cache, one navigation - not what a visitor on your machine experienced. Tablet rows use a tablet viewport with Lighthouse's mobile emulation (Lighthouse has only mobile and desktop presets).</p>
+    <p><b>Journey (Playwright):</b> INP, CLS after scrolling and TTFB. <b>This machine, unthrottled, warm</b>, measured while a real browser scrolled the page and clicked. The click is a <b>generic ${esc(survey.brand.click)}, not a shopper's interaction</b>, so INP here is a floor, not a field measurement.</p>
+    <p>Neither is CrUX field data from real visitors. That comes from Google Search Console once the site is live.</p>
+    <h3>Colours</h3>
+    <div class="legend-row"><span class="st good">&#10003; Good</span><span class="st warn">&#9650; Needs improvement</span><span class="st bad">&#10005; Poor</span><span class="st na">&ndash; Not measured</span></div>
+    <p class="small muted">Targets (good / poor): LCP 2.5 / 4 s · CLS 0.1 / 0.25 · INP 200 / 500 ms · TTFB 800 / 1800 ms · FCP 1.8 / 3 s · TBT 200 / 600 ms · Speed Index 3.4 / 5.8 s · scores 90 / 50.</p>
+    <h3>Why columns (attribution)</h3>
+    <p>"Why the layout moved" comes from the collector watching the page while the journey ran: it notes every image that loaded, webfont that applied, block of nodes that was inserted and scroll sample, then attaches the most likely one to each shift. "Slowest interaction" names what the Long Animation Frames recorded. Both are evidence ranked by cause, not measurements.</p>
+    <h3>Chrome traces</h3>
+    <p>${traceNote}</p>
+    <h3>Risk</h3>
+    <p>One sortable number per row: each metric in the poor band adds 2, each in needs-improvement adds 1 (both CLS figures and the four scores included). It only orders the table.</p>
+    <h3>Files</h3>
+    <p>Reproduce with <code>npm run survey:all</code> (<code>--tablet</code>, <code>--desktop</code> or <code>--all</code>). Re-draw this page without measuring: <code>node scripts/survey-dashboard.mjs</code>. Every number here, plus the full attribution, is in <code>survey-results.json</code> beside this file. Lighthouse reports are in <code>reports/</code>, raw rows in <code>data/</code>, traces in <code>traces/</code>. This folder is git-ignored.</p>
+  </div>
+</dialog>
 
 <script>
 const DATA = ${JSON.stringify(payload).replace(/</g, '\\u003c')};
-
 const TH = DATA.thresholds;
-const GROUPS = [
-  ['page', 'Page'],
-  ['cwv', 'Core Web Vitals'],
-  ['cause', 'Why it happened (journey attribution)'],
-  ['perf', 'Performance'],
-  ['a11y', 'Accessibility'],
-  ['bp', 'Best Practices'],
-  ['seo', 'SEO'],
-  ['checks', 'Failed checks (a11y / BP / SEO)'],
-  ['fixes', 'Top 3 fixes (Lighthouse estimate)'],
-  ['delta', 'Change vs baseline'],
-];
+const ROWS = DATA.rows;
+ROWS.forEach(function (r, i) { r._i = i; });
+const PAGE_TOTAL = DATA.summary.pages;
+const DEVICES = DATA.devices;
 
-const COLUMNS = [
-  { group: 'page', key: 'risk', label: 'Risk', kind: 'num' },
-  { group: 'page', key: 'thumb', label: '', kind: 'thumb' },
-  { group: 'page', key: 'pathname', label: 'Page / device', kind: 'page' },
-  { group: 'cwv', key: 'lcp', label: 'LCP lab', kind: 'ms', th: 'lcp' },
-  { group: 'cwv', key: 'clsLab', label: 'CLS lab', kind: 'cls', th: 'cls' },
-  { group: 'cwv', key: 'cls', label: 'CLS journey (after scroll)', kind: 'cls', th: 'cls' },
-  { group: 'cwv', key: 'inp', label: 'INP journey (generic click)', kind: 'ms', th: 'inp' },
-  { group: 'cwv', key: 'ttfb', label: 'TTFB journey', kind: 'ms', th: 'ttfb' },
-  { group: 'cwv', key: 'moved', label: 'Element that moved', kind: 'text' },
-  { group: 'cause', key: 'clsAt', label: 'CLS when', kind: 'when' },
-  { group: 'cause', key: 'clsWhy', label: 'CLS why', kind: 'why' },
-  { group: 'cause', key: 'inpCause', label: 'INP script (LoAF)', kind: 'cause' },
-  { group: 'cause', key: 'trace', label: 'Chrome trace', kind: 'trace' },
-  { group: 'perf', key: 'perf', label: 'Perf', kind: 'score' },
-  { group: 'perf', key: 'fcp', label: 'FCP', kind: 'ms', th: 'fcp' },
-  { group: 'perf', key: 'tbt', label: 'TBT', kind: 'ms', th: 'tbt' },
-  { group: 'perf', key: 'si', label: 'Speed Index', kind: 'ms', th: 'si' },
-  { group: 'a11y', key: 'a11y', label: 'A11y', kind: 'score' },
-  { group: 'bp', key: 'bp', label: 'BP', kind: 'score' },
-  { group: 'seo', key: 'seo', label: 'SEO', kind: 'score' },
-  { group: 'checks', key: 'checks', label: 'Failed checks', kind: 'checklist', sort: 'checkCount' },
-  { group: 'fixes', key: 'fixes', label: 'Fixes', kind: 'fixes' },
-  { group: 'delta', key: 'baseline', label: 'Now vs baseline', kind: 'delta', sort: 'deltaMoves' },
-];
+const esc = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+const $ = function (id) { return document.getElementById(id); };
+const BAND = {
+  good: { icon: '&#10003;', word: 'Good' },
+  warn: { icon: '&#9650;', word: 'Needs improvement' },
+  bad: { icon: '&#10005;', word: 'Poor' },
+  na: { icon: '&ndash;', word: 'Not measured' },
+};
+const SCORE_KEYS = ['perf', 'a11y', 'bp', 'seo'];
+// Which threshold table each row field is graded against.
+const TH_OF = { lcp: 'lcp', fcp: 'fcp', tbt: 'tbt', si: 'si', inp: 'inp', ttfb: 'ttfb', cls: 'cls', clsLab: 'cls' };
+const LABEL = { lcp: 'LCP', clsLab: 'CLS lab', cls: 'CLS scroll', inp: 'INP', ttfb: 'TTFB', fcp: 'FCP', tbt: 'TBT', si: 'Speed Index', perf: 'Perf', a11y: 'A11y', bp: 'BP', seo: 'SEO' };
+const CWV_KEYS = ['lcp', 'clsLab', 'cls', 'inp', 'ttfb'];
 
-let sortKey = 'risk', sortDir = -1, group = '';
-
-const el = (tag, cls, html) => '<' + tag + (cls ? ' class="' + cls + '"' : '') + '>' + (html ?? '') + '</' + tag + '>';
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
-const fmtBytesClient = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
-// Which part of the page's life the shift landed in - the difference between reserving space for an
-// image and deferring a component that mounts after hydration.
-const STAGES = { parsing: 'while the document was still parsing', loading: 'during the initial load', settled: 'after the page had settled' };
-
-function grade(key, value) {
-  if (value === null || value === undefined) return 'na';
-  const [good, poor] = TH[key];
-  return value <= good ? 'good' : value <= poor ? 'warn' : 'bad';
+function isNum(v) { return typeof v === 'number' && !Number.isNaN(v); }
+function grade(key, v) {
+  if (!isNum(v)) return 'na';
+  if (SCORE_KEYS.indexOf(key) >= 0) return v >= 90 ? 'good' : v >= 50 ? 'warn' : 'bad';
+  const t = TH[TH_OF[key]];
+  if (!t) return 'na';
+  return v <= t[0] ? 'good' : v <= t[1] ? 'warn' : 'bad';
 }
-function scoreGrade(value) {
-  if (value === null || value === undefined) return 'na';
-  return value >= 90 ? 'good' : value >= 50 ? 'warn' : 'bad';
+function fmt(key, v) {
+  if (!isNum(v)) return 'n/a';
+  if (key === 'cls' || key === 'clsLab') return v.toFixed(3);
+  if (SCORE_KEYS.indexOf(key) >= 0) return String(Math.round(v));
+  if (v >= 1000) return (v / 1000).toFixed(2) + ' s';
+  return Math.round(v) + ' ms';
 }
-
-function cell(col, row) {
-  const value = row[col.key];
-  if (col.kind === 'thumb') {
-    return '<td>' + (value ? '<img class="thumb" loading="lazy" src="shots/' + encodeURI(value.split('/').pop()) + '" alt="">' : el('span', 'na', 'n/a')) + '</td>';
-  }
-  if (col.kind === 'page') {
-    const report = row.report ? ' <a href="' + encodeURI(row.report) + '">report</a>' : ' <span class="na">no report</span>';
-    const title = row.title ? '<div class="title">' + esc(row.title) + '</div>' : '';
-    const notes = row.notes && row.notes.length ? '<div class="note">' + esc(row.notes.join(' · ')) + '</div>' : '';
-    return '<td><div class="page"><code>' + esc(row.pathname) + '</code> <span class="tag">' + esc(row.device) +
-      '</span> <span class="tag">' + esc(row.type) + '</span>' + report + title + notes + '</div></td>';
-  }
-  if (col.kind === 'num') return el('td', 'num ' + (value >= 8 ? 'bad' : value > 0 ? 'warn' : 'good'), String(value));
-  if (col.kind === 'when') {
-    if (value === null || value === undefined) return '<td class="when na">no shift counted</td>';
-    const bits = [value.toLocaleString('en-US') + ' ms after navigation', row.clsPhase || 'unattributed'];
-    if (row.clsStage) bits.push(STAGES[row.clsStage] || row.clsStage);
-    if (row.clsY !== null && row.clsY !== undefined) bits.push(row.clsY.toLocaleString('en-US') + 'px down the page');
-    if (row.clsMovedBy !== null && row.clsMovedBy !== undefined) bits.push('element moved ' + Math.abs(row.clsMovedBy) + 'px ' + (row.clsMovedBy >= 0 ? 'down' : 'up'));
-    if (row.clsGap !== null && row.clsGap !== undefined) bits.push(row.clsGap + 'ms after the cause');
-    return '<td class="when">' + bits.map((b) => '<div>' + esc(b) + '</div>').join('') + '</td>';
-  }
-  if (col.kind === 'why') {
-    if (!value) return '<td class="why na">' + (row.cls > 0.1 ? 'shift not attributed' : 'inside the 0.1 CLS budget') + '</td>';
-    const cause = row.clsCause ? ' <span class="muted">(' + esc(row.clsCause) + ')</span>' : '';
-    return '<td class="why"><b>' + esc(row.moved ?? '') + '</b><div>' + esc(value) + cause + '</div></td>';
-  }
-  if (col.kind === 'cause') {
-    if (!value) {
-      const why = row.inp === null ? 'no interaction sampled' : row.inp > 200 ? 'no long frame overlapped' : 'inside the 200ms INP budget';
-      return '<td class="na">' + why + '</td>';
-    }
-    const frame = row.inpFrameMs ? ' <span class="muted">[' + row.inpFrameMs.toLocaleString('en-US') + 'ms frame]</span>' : '';
-    return '<td class="why ' + (row.inp > 200 ? 'bad' : 'warn') + '"><div>' + esc(value) + frame + '</div>' +
-      (row.inpEvent ? '<div class="muted">' + esc(row.inpEvent) + '</div>' : '') + '</td>';
-  }
-  if (col.kind === 'trace') {
-    if (!value) {
-      const why = row.traceCaptured ? 'inside budget, discarded' : 'not traced';
-      return '<td class="na">' + why + (row.traceCaptured ? ' (' + fmtBytesClient(row.traceCaptured) + ')' : '') + '</td>';
-    }
-    return '<td class="trace-cell"><a href="' + encodeURI(value) + '" title="open in Chrome DevTools &gt; Performance &gt; Load performance profile">' +
-      fmtBytesClient(row.traceBytes) + ' trace</a><span class="how">open in Chrome DevTools &gt; Performance</span></td>';
-  }
-  if (col.kind === 'fixes') {
-    if (!value || !value.length) return '<td class="fixes"><span class="na">none priced</span></td>';
-    return '<td class="fixes">' + value.map((f) => '<div>' + esc(f.title) + (f.text ? ' <span class="sav">[' + esc(f.text) + ']</span>' : ' <span class="na">(no estimate)</span>') + '</div>').join('') + '</td>';
-  }
-  if (col.kind === 'text') return el('td', value ? 'warn' : 'na', esc(value ?? 'nothing moved'));
-  if (col.kind === 'checklist') {
-    if (row.checksAged) return '<td class="chk"><span class="na">not recorded - re-run to collect</span></td>';
-    if (!value || !value.length) return '<td class="chk"><span class="good">no failed check</span></td>';
-    return '<td class="chk">' + value.map((c) => '<div title="' + esc(c.title) + (c.displayValue ? ' - ' + esc(c.displayValue) : '') + '">' +
-      esc(c.id) + ' <span class="muted">' + esc(c.category) + (c.score < 0.5 ? ', poor' : '') + '</span></div>').join('') + '</td>';
-  }
-  if (col.kind === 'delta') {
-    if (!DATA.baseline) return el('td', 'delta na', 'no pinned baseline');
-    if (!value) return el('td', 'delta na', 'page not in the baseline');
-    const lines = [];
-    let unchanged = 0;
-    for (const m of DATA.compare) {
-      const d = value[m.key];
-      if (!d) continue;
-      if (d.diff === 0) { unchanged += 1; continue; }
-      const arrow = d.dir === 'improved' ? '\u25BC' : '\u25B2';
-      lines.push('<div><span class="' + (d.dir === 'improved' ? 'better' : 'worse') + '">' + arrow + '</span> ' + m.label +
-        ' ' + fmtDelta(m.key, d.from) + ' &rarr; ' + fmtDelta(m.key, d.to) +
-        ' <span class="lv ' + d.level + '" title="' + esc(noiseTip(m.key, d)) + '">' + LEVEL_WORDS[d.level] + '</span>' +
-        (d.band ? ' <span class="lv ' + (d.dir === 'improved' ? 'signal' : 'possible') + '" title="crossed a Google band">' + esc(d.band) + '</span>' : '') + '</div>');
-    }
-    if (!lines.length) return '<td class="delta">' + (unchanged ? '<span class="na">unchanged on all ' + unchanged + ' metric(s)</span>' : '<span class="na">nothing comparable</span>') + '</td>';
-    return '<td class="delta">' + lines.slice(0, 5).join('') + (lines.length > 5 ? '<div class="muted">+' + (lines.length - 5) + ' more</div>' : '') + '</td>';
-  }
-  if (col.key === 'inp' && (value === null || value === undefined)) {
-    // A silent n-a here reads as "fast". It means nothing was reported at or above the floor, or no
-    // click happened - the row knows which, so the cell says so. (No backticks in this comment: it
-    // lives inside the page template, where one would end the string.)
-    return '<td class="num na"><span>' + (row.clicked === false ? 'no click' : 'under the floor') + '</span>' +
-      '<span class="how">' + esc(row.inpNote ?? 'no interaction recorded') + '</span></td>';
-  }
-  const cls = col.kind === 'score' ? scoreGrade(value) : grade(col.th, value);
-  const shown = value === null || value === undefined ? 'n/a' : col.kind === 'cls' ? Number(value).toFixed(3) : value.toLocaleString('en-US');
-  // Every Lighthouse column was taken under the same preset, and on the tablet rows that preset is the
-  // mobile one - say which viewport and which emulation, not just the throttle.
-  const hint = ['lcp', 'clsLab', 'fcp', 'tbt', 'si'].includes(col.key) && row.emulationLabel ? ' title="' + esc(row.emulationLabel) + '"' : '';
-  return '<td class="num ' + cls + '"' + hint + '>' + shown + '</td>';
+function chip(band) { return '<span class="st ' + band + '"><span aria-hidden="true">' + BAND[band].icon + '</span>' + BAND[band].word + '</span>'; }
+function val(key, v, row) {
+  const g = grade(key, v);
+  const lab = ['lcp', 'clsLab', 'fcp', 'tbt', 'si'].indexOf(key) >= 0 && row && row.emulationLabel ? ' - ' + row.emulationLabel : '';
+  return '<span class="v ' + g + '" title="' + esc(BAND[g].word + lab) + '">' + fmt(key, v) + '</span>';
+}
+function p75(values) {
+  const list = values.filter(isNum).sort(function (a, b) { return a - b; });
+  if (!list.length) return null;
+  return list[Math.max(0, Math.ceil(list.length * 0.75) - 1)];
+}
+function avg(values) {
+  const list = values.filter(isNum);
+  return list.length ? Math.round(list.reduce(function (a, b) { return a + b; }, 0) / list.length) : null;
+}
+function rowsFor(device) { return device ? ROWS.filter(function (r) { return r.device === device; }) : ROWS; }
+function countBands(rows, key) {
+  const c = { good: 0, warn: 0, bad: 0, na: 0 };
+  rows.forEach(function (r) { c[grade(key, r[key])] += 1; });
+  return c;
+}
+function segbar(c, total) {
+  const part = function (band) { return c[band] ? '<span class="' + band + '" style="flex:' + c[band] + '"></span>' : ''; };
+  const legend = ['good', 'warn', 'bad', 'na'].filter(function (b) { return c[b]; })
+    .map(function (b) { return '<span><span class="ic ' + b + '" aria-hidden="true">' + BAND[b].icon + '</span> ' + c[b] + ' ' + BAND[b].word.toLowerCase() + '</span>'; }).join('');
+  return '<div class="segbar" role="img" aria-label="' + c.good + ' good, ' + c.warn + ' needs improvement, ' + c.bad + ' poor, ' + c.na + ' not measured of ' + total + '">' +
+    part('good') + part('warn') + part('bad') + part('na') + '</div><div class="seglegend">' + legend + '</div>';
+}
+// Mobile, tablet and desktop run under different throttling, so one pooled value has no honest grade.
+const MIXED = '<span class="st na" title="Pools mobile, tablet and desktop, which run under different throttling - pick a device for a grade">Mixed devices - no grade</span>';
+function unitWord(device) { return device ? 'pages' : 'page+device rows'; }
+function deviceSwitch(el, current, onPick) {
+  el.innerHTML = ['', ...DEVICES].map(function (d) {
+    return '<button type="button" data-d="' + d + '" aria-pressed="' + (d === current) + '">' + (d ? d[0].toUpperCase() + d.slice(1) : 'All devices') + '</button>';
+  }).join('');
+  el.querySelectorAll('button').forEach(function (b) { b.onclick = function () { onPick(b.dataset.d); }; });
+}
+function shortEl(moved) {
+  if (!moved) return 'an unnamed element';
+  const m = String(moved).match(/^([a-z0-9-]+)[^"]*("[^"]*")?/i);
+  if (!m) return moved;
+  return '&lt;' + esc(m[1]) + '&gt;' + (m[2] ? ' ' + esc(m[2].replace(/^"|"$/g, '').slice(0, 48)) : '');
 }
 
-const LEVEL_WORDS = { same: 'unchanged', noise: 'within noise', possible: 'possible', signal: 'beyond noise', unknown: 'noise unmeasured' };
-function fmtDelta(key, value) {
-  if (value === null || value === undefined) return 'n/a';
-  if (key === 'cls' || key === 'clsLab') return Number(value).toFixed(3);
-  if (['perf', 'a11y', 'bp', 'seo'].includes(key)) return String(Math.round(value));
-  return Number(value).toLocaleString('en-US');
-}
-function noiseTip(key, d) {
-  const floor = DATA.noise[key];
-  if (!Array.isArray(floor)) return 'the run-to-run noise of this metric was never measured, so the size of the change carries no judgement';
-  if (floor[0] === 0 && floor[1] === 0) return 'this metric did not move at all between runs of unchanged code, so a change here is real';
-  return 'run-to-run noise on unchanged code: p75 ' + fmtDelta(key, floor[0]) + ', p95 ' + fmtDelta(key, floor[1]);
-}
+/* ---------------- issues: every problem once, with the rows it hits ---------------- */
 
-function visible() {
-  const device = document.getElementById('f-device').value;
-  const type = document.getElementById('f-type').value;
-  const text = document.getElementById('f-text').value.trim().toLowerCase();
-  // The page columns stay visible under every tab: a Core Web Vitals tab whose rows have lost
-  // their pathname is a list of numbers with nothing to act on.
-  const cols = COLUMNS.filter((c) => !group || c.group === group || c.group === 'page');
-  const rows = DATA.rows
-    .filter((row) => (!device || row.device === device) && (!type || row.type === type) &&
-      (!text || row.pathname.toLowerCase().includes(text) || (row.title ?? '').toLowerCase().includes(text)))
-    .sort((a, b) => {
-      const x = a[sortKey], y = b[sortKey];
-      if (x === y) return a.pathname < b.pathname ? -1 : 1;
-      if (x === null || x === undefined) return 1;
-      if (y === null || y === undefined) return -1;
-      return (typeof x === 'string' ? String(x).localeCompare(String(y)) : x - y) * sortDir;
+const PHASE_TEXT = {
+  image: 'An image finished loading and pushed the layout.',
+  font: 'A webfont applied and the text reflowed.',
+  content: 'Content was inserted with no space reserved for it.',
+  scroll: 'Content arrived late while scrolling.',
+  interaction: 'The layout changed right after the click.',
+  loading: 'The page was still building its own layout.',
+  unknown: 'Nothing measurable happened just before it.',
+};
+const GROUP_TITLES = { cwv: 'Core Web Vitals', checks: 'Accessibility, SEO and best-practice checks', speed: 'Speed opportunities (Lighthouse estimates)' };
+function buildIssues() {
+  const list = [];
+  const bad = function (key) { return function (r) { const g = grade(key, r[key]); return g === 'warn' || g === 'bad'; }; };
+  const sevOf = function (rows, key) { return rows.some(function (r) { return grade(key, r[key]) === 'bad'; }) ? 'bad' : 'warn'; };
+
+  const lcp = ROWS.filter(bad('lcp'));
+  if (lcp.length) list.push({ group: 'cwv', sev: sevOf(lcp, 'lcp'), key: 'lcp', rows: lcp,
+    title: 'Main content appears slowly (LCP over 2.5 s)',
+    means: 'Lab number on a simulated slow phone. Most common cause here: render-blocking CSS/JS - see Speed opportunities.' });
+
+  // Journey CLS, one issue per element that moved: the footer moving on 45 pages is one fix.
+  const byEl = new Map();
+  ROWS.filter(bad('cls')).forEach(function (r) {
+    const k = (r.moved || 'unnamed') + '|' + (r.clsPhase || 'unknown');
+    if (!byEl.has(k)) byEl.set(k, []);
+    byEl.get(k).push(r);
+  });
+  byEl.forEach(function (rows) {
+    const worst = rows.slice().sort(function (a, b) { return b.cls - a.cls; })[0];
+    list.push({ group: 'cwv', sev: sevOf(rows, 'cls'), key: 'cls', rows: rows,
+      title: 'Layout shift: ' + shortEl(worst.moved) + ' moves', titleHtml: true,
+      means: (PHASE_TEXT[worst.clsPhase] || '') + ' Measured over the whole visit including scrolling.',
+      example: worst.clsWhy ? 'Worst: ' + worst.device + ' ' + worst.pathname + ' - ' + worst.clsWhy : null });
+  });
+
+  const labOnly = ROWS.filter(function (r) { return bad('clsLab')(r) && !bad('cls')(r); });
+  if (labOnly.length) list.push({ group: 'cwv', sev: sevOf(labOnly, 'clsLab'), key: 'clsLab', rows: labOnly,
+    title: 'Layout shift during load (Lighthouse only)',
+    means: 'Lighthouse saw the shift on a cold, throttled load; the warm journey did not.' });
+
+  const byScript = new Map();
+  ROWS.filter(bad('inp')).forEach(function (r) {
+    const k = r.inpCause || 'no long frame named';
+    if (!byScript.has(k)) byScript.set(k, []);
+    byScript.get(k).push(r);
+  });
+  byScript.forEach(function (rows, cause) {
+    list.push({ group: 'cwv', sev: sevOf(rows, 'inp'), key: 'inp', rows: rows,
+      title: 'Slow response to a click (INP over 200 ms)', means: 'Long Animation Frames blame: ' + cause });
+  });
+
+  const ttfb = ROWS.filter(bad('ttfb'));
+  if (ttfb.length) list.push({ group: 'cwv', sev: sevOf(ttfb, 'ttfb'), key: 'ttfb', rows: ttfb,
+    title: 'Slow server response (TTFB over 800 ms)', means: 'Measured on this machine, warm.' });
+
+  const checks = new Map();
+  ROWS.forEach(function (r) {
+    (r.checks || []).forEach(function (c) {
+      const k = c.category + '|' + c.id;
+      if (!checks.has(k)) checks.set(k, { c: c, rows: [], els: new Set() });
+      const e = checks.get(k);
+      if (e.rows.indexOf(r) < 0) e.rows.push(r);
+      (c.elements || []).forEach(function (x) { if (e.els.size < 4) e.els.add(x); });
     });
-  return { cols, rows };
+  });
+  const CAT = { accessibility: 'Accessibility', 'best-practices': 'Best practices', seo: 'SEO' };
+  checks.forEach(function (e) {
+    list.push({ group: 'checks', sev: e.rows.some(function (r) { return r.checks.some(function (c) { return c.id === e.c.id && c.score < 0.5; }); }) ? 'bad' : 'warn',
+      rows: e.rows, title: e.c.title.replace(/\\.$/, ''), tag: CAT[e.c.category] || e.c.category, code: e.c.id,
+      means: e.c.displayValue || '', els: Array.from(e.els) });
+  });
+
+  const fixes = new Map();
+  ROWS.forEach(function (r) {
+    (r.fixes || []).forEach(function (f) {
+      if (!fixes.has(f.id)) fixes.set(f.id, { f: f, rows: [], ms: 0, kb: 0 });
+      const e = fixes.get(f.id);
+      e.rows.push(r); e.ms += f.ms || 0; e.kb += f.kb || 0;
+    });
+  });
+  fixes.forEach(function (e) {
+    const n = e.rows.length;
+    const ms = Math.round(e.ms / n), kb = Math.round(e.kb / n);
+    const save = [ms ? '~' + ms.toLocaleString('en-US') + ' ms' : '', kb ? '~' + kb.toLocaleString('en-US') + ' KB' : ''].filter(Boolean).join(' · ');
+    list.push({ group: 'speed', sev: 'na', rows: e.rows, title: e.f.title, code: e.f.id,
+      means: save ? 'Estimated saving per page: ' + save : 'No saving estimated - a diagnostic, not a priced fix.', fixText: true });
+  });
+
+  const order = { cwv: 0, checks: 1, speed: 2 };
+  const sev = { bad: 0, warn: 1, na: 2 };
+  list.forEach(function (i) { i.pages = new Set(i.rows.map(function (r) { return r.pathname; })).size; });
+  return list.sort(function (a, b) { return order[a.group] - order[b.group] || sev[a.sev] - sev[b.sev] || b.pages - a.pages || b.rows.length - a.rows.length; });
+}
+const ISSUES = buildIssues();
+$('issue-count').textContent = String(ISSUES.filter(function (i) { return i.group !== 'speed'; }).length);
+
+function sevIcon(sev) { return '<span class="ic ' + sev + '" aria-label="' + BAND[sev].word + '">' + (sev === 'na' ? '&#9679;' : BAND[sev].icon) + '</span>'; }
+function issueTitle(i) { return i.titleHtml ? i.title : esc(i.title); }
+function devChips(rows) {
+  return DEVICES.map(function (d) {
+    const n = rows.filter(function (r) { return r.device === d; }).length;
+    return n ? '<span class="chip">' + d + ' ' + n + '</span>' : '';
+  }).join('');
 }
 
-function draw() {
-  const { cols, rows } = visible();
-  const groups = [];
-  for (const col of cols) {
-    const last = groups[groups.length - 1];
-    if (last && last.group === col.group) last.span += 1;
-    else groups.push({ group: col.group, label: GROUPS.find((g) => g[0] === col.group)[1], span: 1 });
+/* ---------------- overview ---------------- */
+
+const KPIS = [
+  { key: 'lcp', name: 'LCP', long: 'Largest Contentful Paint', src: 'Lab', what: 'How long until the main content shows (simulated slow phone).' },
+  { key: 'cls', name: 'CLS', long: 'Cumulative Layout Shift', src: 'Journey', what: 'How much the layout jumps, including after scrolling.' },
+  { key: 'inp', name: 'INP', long: 'Interaction to Next Paint', src: 'Journey', what: ${JSON.stringify('How fast the page answers a click (' + survey.brand.click + ' - a floor).')} },
+  { key: 'ttfb', name: 'TTFB', long: 'Time to First Byte', src: 'Journey', what: 'How fast the server answers (this machine, warm).' },
+];
+const SCORES = [
+  { key: 'perf', name: 'Performance' }, { key: 'a11y', name: 'Accessibility' },
+  { key: 'bp', name: 'Best practices' }, { key: 'seo', name: 'SEO' },
+];
+let ovDevice = DEVICES.indexOf('mobile') >= 0 ? 'mobile' : '';
+function drawOverview() {
+  deviceSwitch($('ov-device'), ovDevice, function (d) { ovDevice = d; drawOverview(); });
+  const rows = rowsFor(ovDevice);
+  const unit = unitWord(ovDevice);
+  $('ov-kpis').innerHTML = KPIS.map(function (k) {
+    const c = countBands(rows, k.key);
+    const v = p75(rows.map(function (r) { return r[k.key]; }));
+    const g = grade(k.key, v);
+    const measured = rows.length - c.na;
+    return '<article class="card"><div class="kpi-top"><div><div class="kpi-name">' + k.name + '</div><div class="kpi-long">' + k.long + '</div></div>' +
+      '<span class="kpi-src">' + k.src + '</span></div>' +
+      '<div class="kpi-value"><b>' + fmt(k.key, v) + '</b>' + (ovDevice ? chip(g) : MIXED) + '</div>' +
+      '<p class="kpi-what">' + k.what + '</p>' +
+      segbar(c, rows.length) +
+      '<div class="pass"><b>' + c.good + '</b> of ' + measured + ' ' + unit + ' good' + (c.na ? ' <span class="muted">(' + c.na + ' not measured)</span>' : '') + '</div></article>';
+  }).join('');
+  $('ov-scores').innerHTML = SCORES.map(function (k) {
+    const v = avg(rows.map(function (r) { return r[k.key]; }));
+    const c = countBands(rows, k.key);
+    return '<article class="card"><div class="score-row"><span class="kpi-name">' + k.name + '</span><b>' + (v == null ? 'n/a' : v) + '</b></div>' +
+      '<div style="margin:4px 0 8px">' + (ovDevice ? chip(grade(k.key, v)) : MIXED) + ' <span class="muted small">average Lighthouse score</span></div>' +
+      segbar(c, rows.length) + '</article>';
+  }).join('');
+
+  const top = ISSUES.filter(function (i) { return i.group !== 'speed' && (!ovDevice || i.rows.some(function (r) { return r.device === ovDevice; })); }).slice(0, 6);
+  $('ov-issues').innerHTML = top.map(function (i) {
+    const n = ovDevice ? new Set(i.rows.filter(function (r) { return r.device === ovDevice; }).map(function (r) { return r.pathname; })).size : i.pages;
+    return '<li class="li-row click" data-issue="' + ISSUES.indexOf(i) + '">' + sevIcon(i.sev) + '<div class="grow"><b>' + issueTitle(i) + '</b>' +
+      '<div class="li-sub">' + n + ' of ' + PAGE_TOTAL + ' pages · ' + devChips(ovDevice ? i.rows.filter(function (r) { return r.device === ovDevice; }) : i.rows) + '</div></div></li>';
+  }).join('') || '<li class="muted">No issue on this device.</li>';
+  $('ov-issues').querySelectorAll('[data-issue]').forEach(function (li) {
+    li.onclick = function () { openIssue = Number(li.dataset.issue); location.hash = '#issues'; };
+  });
+
+  const worst = rows.slice().sort(function (a, b) { return b.risk - a.risk || (a.perf || 0) - (b.perf || 0); }).slice(0, 6);
+  $('ov-worst').innerHTML = worst.map(function (r) {
+    return '<li class="li-row click" data-i="' + r._i + '"><span class="risk" title="Risk score">' + r.risk + '</span><div class="grow"><code>' + esc(r.pathname) + '</code> <span class="chip">' + r.device + '</span>' +
+      '<div class="li-sub">LCP ' + val('lcp', r.lcp, r) + ' CLS ' + val('cls', r.cls, r) + ' INP ' + val('inp', r.inp, r) + '</div></div></li>';
+  }).join('');
+  $('ov-worst').querySelectorAll('[data-i]').forEach(function (li) { li.onclick = function () { openDrawer(Number(li.dataset.i), worst.map(function (r) { return r._i; })); }; });
+
+  const metrics = [['lcp', 'LCP p75'], ['cls', 'CLS p75 (scroll)'], ['clsLab', 'CLS p75 (lab)'], ['inp', 'INP p75'], ['ttfb', 'TTFB p75'], ['perf', 'Performance'], ['a11y', 'Accessibility'], ['bp', 'Best practices'], ['seo', 'SEO']];
+  $('ov-devices').innerHTML = '<table><thead><tr><th>Metric</th>' + DEVICES.map(function (d) { return '<th class="r">' + d + '</th>'; }).join('') + '</tr></thead><tbody>' +
+    metrics.map(function (m) {
+      return '<tr><td>' + m[1] + '</td>' + DEVICES.map(function (d) {
+        const vals = rowsFor(d).map(function (r) { return r[m[0]]; });
+        const v = SCORE_KEYS.indexOf(m[0]) >= 0 ? avg(vals) : p75(vals);
+        return '<td class="r">' + val(m[0], v) + '</td>';
+      }).join('') + '</tr>';
+    }).join('') + '</tbody></table>';
+}
+
+/* ---------------- issues view ---------------- */
+
+let isDevice = '';
+let openIssue = null;
+function drawIssues() {
+  deviceSwitch($('is-device'), isDevice, function (d) { isDevice = d; drawIssues(); });
+  let html = '';
+  let lastGroup = '';
+  ISSUES.forEach(function (issue, idx) {
+    const rows = isDevice ? issue.rows.filter(function (r) { return r.device === isDevice; }) : issue.rows;
+    if (!rows.length) return;
+    if (issue.group !== lastGroup) { html += '<div class="group-title">' + GROUP_TITLES[issue.group] + '</div>'; lastGroup = issue.group; }
+    const pages = new Set(rows.map(function (r) { return r.pathname; })).size;
+    const key = issue.key;
+    const sorted = rows.slice().sort(function (a, b) { return key ? (b[key] || 0) - (a[key] || 0) : b.risk - a.risk; });
+    const table = '<div class="affected"><table><thead><tr><th>Page</th><th>Device</th>' + (key ? '<th class="r">' + LABEL[key] + '</th>' : '<th class="r">LCP</th><th class="r">CLS scroll</th>') + '</tr></thead><tbody>' +
+      sorted.map(function (r) {
+        return '<tr class="click" data-i="' + r._i + '"><td><code>' + esc(r.pathname) + '</code></td><td>' + r.device + '</td>' +
+          (key ? '<td class="r">' + val(key, r[key], r) + '</td>' : '<td class="r">' + val('lcp', r.lcp, r) + '</td><td class="r">' + val('cls', r.cls, r) + '</td>') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+    const els = issue.els && issue.els.length ? '<div class="ex els"><span class="muted">Example elements:</span>' + issue.els.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join('') + '</div>' : '';
+    html += '<details class="issue ' + issue.sev + '" data-idx="' + idx + '"' + (openIssue === idx ? ' open' : '') + '><summary>' + sevIcon(issue.sev) +
+      '<span class="t">' + issueTitle(issue) + (issue.tag ? ' <span class="chip">' + issue.tag + '</span>' : '') + '</span>' +
+      '<span class="count"><b>' + pages + '</b> <span class="muted">of ' + PAGE_TOTAL + ' pages</span></span>' +
+      '<span class="devs">' + devChips(rows) + '</span>' +
+      '<span class="m">' + esc(issue.means) + (issue.code ? ' <code>' + esc(issue.code) + '</code>' : '') + '</span></summary>' +
+      '<div class="issue-body">' + (issue.example ? '<p class="ex">' + esc(issue.example) + '</p>' : '') + els + table + '</div></details>';
+  });
+  $('issues-list').innerHTML = html || '<div class="empty">No issue on this device.</div>';
+  $('issues-list').querySelectorAll('details.issue').forEach(function (d) {
+    const ids = Array.from(d.querySelectorAll('tr[data-i]')).map(function (tr) { return Number(tr.dataset.i); });
+    d.querySelectorAll('tr[data-i]').forEach(function (tr) { tr.onclick = function () { openDrawer(Number(tr.dataset.i), ids); }; });
+  });
+  if (openIssue !== null) {
+    const target = document.querySelector('details.issue[data-idx="' + openIssue + '"]');
+    if (target) target.scrollIntoView({ block: 'start' });
+    openIssue = null;
   }
-  const head = '<tr class="groups">' + groups.map((g) => '<th colspan="' + g.span + '">' + esc(g.label) + '</th>').join('') + '</tr>' +
-    '<tr class="cols2">' + cols.map((c) => { const k = c.sort ?? c.key; return '<th class="' + (k === sortKey ? 'sorted' : '') + '" data-key="' + k + '" mark="' + (sortDir < 0 ? '\\u25BC' : '\\u25B2') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr>';
-  document.querySelector('thead').innerHTML = head;
-  document.querySelector('tbody').innerHTML = rows.map((row) => '<tr>' + cols.map((c) => cell(c, row)).join('') + '</tr>').join('');
-  document.getElementById('count').textContent = rows.length + ' of ' + DATA.rows.length + ' rows';
-  document.querySelectorAll('thead tr.cols2 th').forEach((th) => {
-    th.onclick = () => {
-      const key = th.dataset.key;
-      if (key === sortKey) sortDir = -sortDir;
-      else { sortKey = key; sortDir = key === 'pathname' || key === 'thumb' || key === 'moved' || key === 'fixes' || key === 'clsWhy' || key === 'inpCause' || key === 'trace' ? 1 : -1; }
-      draw();
+}
+
+/* ---------------- pages view ---------------- */
+
+const HAS_BASELINE = ROWS.some(function (r) { return r.baseline; });
+const COLS = [
+  { key: 'risk', label: 'Risk', title: 'Higher = more metrics outside Google targets' },
+  { key: 'pathname', label: 'Page' },
+  { key: 'device', label: 'Device' },
+  { key: 'lcp', label: 'LCP', title: 'Largest Contentful Paint - lab, simulated slow phone' },
+  { key: 'clsLab', label: 'CLS lab', title: 'Layout shift during load - Lighthouse' },
+  { key: 'cls', label: 'CLS scroll', title: 'Layout shift over the whole visit incl. scrolling - journey' },
+  { key: 'inp', label: 'INP', title: ${JSON.stringify('Response to the ' + survey.brand.click + ' - journey, a floor')} },
+  { key: 'ttfb', label: 'TTFB', title: 'Server response - journey, this machine' },
+  { key: 'perf', label: 'Perf' }, { key: 'a11y', label: 'A11y' }, { key: 'bp', label: 'BP' }, { key: 'seo', label: 'SEO' },
+].concat(HAS_BASELINE ? [{ key: 'deltaMoves', label: 'Change', title: 'Metrics that moved beyond noise vs the baseline' }] : []);
+let sortKey = 'risk', sortDir = -1, pageOrder = [];
+function failsCwv(r) { return CWV_KEYS.some(function (k) { const g = grade(k, r[k]); return g === 'warn' || g === 'bad'; }); }
+function drawPages() {
+  const device = $('f-device').value, type = $('f-type').value, text = $('f-text').value.trim().toLowerCase(), failing = $('f-failing').checked;
+  const rows = ROWS.filter(function (r) {
+    return (!device || r.device === device) && (!type || r.type === type) && (!failing || failsCwv(r)) &&
+      (!text || r.pathname.toLowerCase().indexOf(text) >= 0 || String(r.title || '').toLowerCase().indexOf(text) >= 0);
+  }).sort(function (a, b) {
+    const x = a[sortKey], y = b[sortKey];
+    if (x === y) return a.pathname < b.pathname ? -1 : a.pathname > b.pathname ? 1 : 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return (typeof x === 'string' ? x.localeCompare(y) : x - y) * sortDir;
+  });
+  pageOrder = rows.map(function (r) { return r._i; });
+  $('pages-table').querySelector('thead').innerHTML = '<tr>' + COLS.map(function (c) {
+    const numeric = ['pathname', 'device'].indexOf(c.key) < 0;
+    return '<th data-k="' + c.key + '"' + (numeric ? ' class="r"' : '') + (c.title ? ' title="' + esc(c.title) + '"' : '') +
+      (c.key === sortKey ? ' aria-sort="' + (sortDir < 0 ? 'descending' : 'ascending') + '"' : '') + '>' + c.label + '</th>';
+  }).join('') + '</tr>';
+  $('pages-table').querySelector('tbody').innerHTML = rows.map(function (r) {
+    const cells = COLS.map(function (c) {
+      if (c.key === 'risk') return '<td class="r risk">' + r.risk + '</td>';
+      if (c.key === 'pathname') {
+        const img = r.thumb ? '<img loading="lazy" alt="" src="shots/' + encodeURI(r.thumb.split('/').pop()) + '">' : '';
+        return '<td><div class="pg">' + img + '<div><code>' + esc(r.pathname) + '</code><div class="pg-t">' + esc(r.title || '') + '</div></div></div></td>';
+      }
+      if (c.key === 'device') return '<td><span class="chip">' + r.device + '</span></td>';
+      if (c.key === 'deltaMoves') {
+        if (!r.baseline) return '<td class="r muted small">new</td>';
+        const worse = (r.deltaMoves || 0) - (r.deltaImproved || 0);
+        if (!r.deltaMoves) return '<td class="r muted small">&ndash;</td>';
+        return '<td class="r delta-cell">' + (r.deltaImproved ? '<span class="better">&#9660;' + r.deltaImproved + '</span> ' : '') + (worse ? '<span class="worse">&#9650;' + worse + '</span>' : '') + '</td>';
+      }
+      if (c.key === 'inp' && r.inp == null) return '<td class="r muted small" title="' + esc(r.inpNote || '') + '">' + (r.clicked === false ? 'no click' : 'under ' + r.inpFloor + ' ms floor') + '</td>';
+      return '<td class="r">' + val(c.key, r[c.key], r) + '</td>';
+    }).join('');
+    return '<tr tabindex="0" data-i="' + r._i + '">' + cells + '</tr>';
+  }).join('');
+  $('f-count').textContent = rows.length + ' of ' + ROWS.length + ' rows';
+  $('pages-table').querySelectorAll('thead th').forEach(function (th) {
+    th.onclick = function () {
+      const k = th.dataset.k;
+      if (k === sortKey) sortDir = -sortDir;
+      else { sortKey = k; sortDir = k === 'pathname' || k === 'device' || SCORE_KEYS.indexOf(k) >= 0 ? 1 : -1; } // worst first by default
+      drawPages();
     };
   });
+  $('pages-table').querySelectorAll('tbody tr').forEach(function (tr) {
+    const open = function () { openDrawer(Number(tr.dataset.i), pageOrder); };
+    tr.onclick = open;
+    tr.onkeydown = function (e) { if (e.key === 'Enter') open(); };
+  });
 }
+['f-device', 'f-type', 'f-failing'].forEach(function (id) { $(id).addEventListener('change', drawPages); });
+$('f-text').addEventListener('input', drawPages);
 
-const tabs = document.getElementById('tabs');
-// A tab for a column nothing ever filled is a click that shows an empty table. Both new groups depend on
-// data an older run may not carry: no pinned baseline, or audit JSON written before the checks field.
-const GROUP_HAS_DATA = {
-  delta: () => DATA.rows.some((row) => row.baseline),
-  checks: () => DATA.rows.some((row) => !row.checksAged),
-};
-const tabbable = (name) => !GROUP_HAS_DATA[name] || GROUP_HAS_DATA[name]();
-tabs.innerHTML = '<button data-g="" aria-pressed="true">all columns</button>' +
-  GROUPS.filter((g) => g[0] !== 'page' && tabbable(g[0])).map((g) => '<button data-g="' + g[0] + '" aria-pressed="false">' + esc(g[1]) + '</button>').join('');
-tabs.querySelectorAll('button').forEach((button) => {
-  button.onclick = () => {
-    group = button.dataset.g;
-    tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
-    draw();
-  };
+/* ---------------- detail drawer ---------------- */
+
+const STAGES = { parsing: 'while the document was still parsing', loading: 'during the initial load', settled: 'after the page had settled' };
+const LEVEL_WORDS = { same: 'unchanged', noise: 'within noise', possible: 'possible', signal: 'beyond noise', unknown: 'noise unmeasured' };
+let drawerList = [], drawerAt = -1, lastFocus = null;
+function tile(key, r) {
+  const g = grade(key, r[key]);
+  return '<div class="tile ' + g + '"><span>' + LABEL[key] + '</span><b>' + fmt(key, r[key]) + '</b><div>' + chip(g) + '</div></div>';
+}
+function openDrawer(i, list) {
+  if ($('drawer').hidden) lastFocus = document.activeElement;
+  drawerList = list && list.length ? list : [i];
+  drawerAt = Math.max(0, drawerList.indexOf(i));
+  const r = ROWS[i];
+  $('d-title').innerHTML = '<code>' + esc(r.pathname) + '</code> <span class="chip">' + r.device + '</span> <span class="chip">' + esc(r.type) + '</span>' +
+    '<div class="muted small">' + esc(r.title || '') + ' · risk ' + r.risk + ' · ' + (drawerAt + 1) + ' of ' + drawerList.length + '</div>';
+  let h = '';
+  if (r.thumb) h += '<img class="d-shot" alt="Screenshot of ' + esc(r.pathname) + ' on ' + r.device + '" src="shots/' + encodeURI(r.thumb.split('/').pop()) + '">';
+  h += '<div class="d-links">' + (r.url ? '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">Open page &#8599;</a>' : '') +
+    (r.report ? '<a href="' + encodeURI(r.report) + '" target="_blank">Lighthouse report</a>' : '<span class="muted small">no Lighthouse report</span>') +
+    (r.trace ? '<a href="' + encodeURI(r.trace) + '" download title="Chrome DevTools > Performance > Load performance profile">Chrome trace (' + (r.traceBytes / 1048576).toFixed(1) + ' MB)</a>' : '') + '</div>';
+  if (r.notes && r.notes.length) h += '<p class="note-box small">' + esc(r.notes.join(' · ')) + '</p>';
+  h += '<h3>Core Web Vitals</h3><div class="tiles">' + ['lcp', 'clsLab', 'cls', 'inp', 'ttfb'].map(function (k) { return tile(k, r); }).join('') + '</div>';
+  h += '<h3>Other lab metrics and scores</h3><div class="tiles">' + ['fcp', 'tbt', 'si', 'perf', 'a11y', 'bp', 'seo'].map(function (k) { return tile(k, r); }).join('') + '</div>';
+
+  h += '<h3>Why the layout moved</h3>';
+  if (r.clsAt == null) h += '<p class="muted">No layout shift was counted on this journey.</p>';
+  else {
+    const when = [r.clsAt.toLocaleString('en-US') + ' ms after navigation'];
+    if (r.clsStage) when.push(STAGES[r.clsStage] || r.clsStage);
+    if (r.clsY != null) when.push(r.clsY.toLocaleString('en-US') + ' px down the page');
+    if (r.clsMovedBy) when.push('moved ' + Math.abs(r.clsMovedBy) + ' px ' + (r.clsMovedBy >= 0 ? 'down' : 'up'));
+    if (r.clsGap != null) when.push(r.clsGap + ' ms after the cause');
+    h += '<dl class="kv"><dt>Element</dt><dd><code>' + esc(r.moved || 'unnamed') + '</code></dd>' +
+      '<dt>Why</dt><dd>' + esc(r.clsWhy || 'not attributed') + (r.clsPhase ? ' <span class="chip">' + esc(r.clsPhase) + '</span>' : '') + '</dd>' +
+      '<dt>When</dt><dd>' + esc(when.join(' · ')) + '</dd></dl>' +
+      (r.cls <= TH.cls[0] ? '<p class="muted small">Biggest shift on the journey, but the total stays inside the 0.1 budget.</p>' : '');
+  }
+
+  h += '<h3>Slowest interaction</h3>';
+  if (r.inp == null) h += '<p class="muted">' + esc(r.inpNote || 'No interaction recorded.') + '</p>';
+  else {
+    h += '<dl class="kv"><dt>Event</dt><dd>' + esc(r.inpEvent || 'unknown') + '</dd>' +
+      '<dt>Split</dt><dd>input delay ' + (r.inpDelay ?? '?') + ' ms · processing ' + (r.inpProcessing ?? '?') + ' ms · presentation ' + (r.inpPresentation ?? '?') + ' ms</dd>' +
+      '<dt>Busy with</dt><dd>' + esc(r.inpCause || 'no long frame overlapped') + (r.inpFrameMs ? ' <span class="muted">[' + r.inpFrameMs + ' ms frame]</span>' : '') + '</dd>' +
+      (r.worstFrameMs ? '<dt>Longest frame</dt><dd>' + r.worstFrameMs + ' ms' + (r.worstFrameScript ? ' - ' + esc(r.worstFrameScript) : '') + '</dd>' : '') + '</dl>';
+  }
+
+  h += '<h3>Speed fixes (Lighthouse estimate)</h3>';
+  h += r.fixes && r.fixes.length
+    ? '<ul class="plain">' + r.fixes.map(function (f) { return '<li><b>' + esc(f.title) + '</b> ' + (f.text ? '<span class="st bad">' + esc(f.text) + '</span>' : '<span class="muted small">no estimate</span>') + ' <code class="muted">' + esc(f.id) + '</code></li>'; }).join('') + '</ul>'
+    : '<p class="muted">Lighthouse priced no fix on this page.</p>';
+
+  h += '<h3>Failed checks</h3>';
+  if (r.checksAged) h += '<p class="muted">Not recorded for this row - re-run to collect.</p>';
+  else if (!r.checks || !r.checks.length) h += '<p>' + chip('good') + ' No failed accessibility, SEO or best-practice check.</p>';
+  else h += '<ul class="plain">' + r.checks.map(function (c) {
+    return '<li><b>' + esc(c.title) + '</b> <span class="chip">' + esc(c.category) + '</span> <code class="muted">' + esc(c.id) + '</code>' +
+      (c.displayValue ? '<div class="small muted">' + esc(c.displayValue) + '</div>' : '') +
+      (c.elements && c.elements.length ? '<div class="els">' + c.elements.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join('') + '</div>' : '') + '</li>';
+  }).join('') + '</ul>';
+
+  if (DATA.baseline) {
+    h += '<h3>Change vs baseline</h3>';
+    if (!r.baseline) h += '<p class="muted">This page is not in the baseline.</p>';
+    else {
+      const lines = DATA.compare.map(function (m) {
+        const d = r.baseline[m.key];
+        if (!d || d.diff === 0) return '';
+        return '<li><span class="' + (d.dir === 'improved' ? 'ic good' : 'ic bad') + '">' + (d.dir === 'improved' ? '&#9660;' : '&#9650;') + '</span> <b>' + esc(m.label) + '</b> ' +
+          fmt(m.key, d.from) + ' &rarr; ' + fmt(m.key, d.to) + ' <span class="lv ' + d.level + '">' + LEVEL_WORDS[d.level] + '</span>' +
+          (d.band ? ' <span class="lv ' + (d.dir === 'improved' ? 'signal' : 'possible') + '">' + esc(d.band) + '</span>' : '') + '</li>';
+      }).filter(Boolean);
+      h += lines.length ? '<ul class="plain">' + lines.join('') + '</ul>' : '<p class="muted">Unchanged on every compared metric.</p>';
+      const ids = function (list) { return list.map(function (k) { return '<code>' + esc(String(k).split('|').pop()) + '</code>'; }).join(' '); };
+      if (r.checksRemoved && r.checksRemoved.length) h += '<p><span class="lv signal">fixed checks</span> ' + ids(r.checksRemoved) + '</p>';
+      if (r.checksAdded && r.checksAdded.length) h += '<p><span class="lv possible">new failed checks</span> ' + ids(r.checksAdded) + '</p>';
+      if (r.checksAdded && r.checksRemoved && !r.checksAdded.length && !r.checksRemoved.length) h += '<p class="muted small">Same failed checks as the baseline.</p>';
+    }
+  }
+
+  h += '<h3>Measured with</h3><dl class="kv"><dt>Lighthouse</dt><dd>' + esc(r.emulationLabel || 'n/a') + '</dd>' +
+    '<dt>Trace</dt><dd>' + (r.trace ? esc(r.trace) + ' - open in Chrome DevTools &gt; Performance &gt; Load performance profile' : (r.traceCaptured ? 'recorded, inside budget, discarded' : 'not traced')) + '</dd></dl>';
+  $('d-body').innerHTML = h;
+  $('d-prev').disabled = drawerAt <= 0;
+  $('d-next').disabled = drawerAt >= drawerList.length - 1;
+  $('drawer').hidden = false; $('scrim').hidden = false;
+  $('drawer').scrollTop = 0;
+  $('d-close').focus();
+}
+function closeDrawer() {
+  if ($('drawer').hidden) return;
+  $('drawer').hidden = true; $('scrim').hidden = true;
+  if (lastFocus && lastFocus.focus) lastFocus.focus();
+}
+function step(n) { const next = drawerAt + n; if (next >= 0 && next < drawerList.length) openDrawer(drawerList[next], drawerList); }
+$('d-close').onclick = closeDrawer; $('scrim').onclick = closeDrawer;
+$('d-prev').onclick = function () { step(-1); }; $('d-next').onclick = function () { step(1); };
+document.addEventListener('keydown', function (e) {
+  if ($('drawer').hidden) return;
+  if (e.key === 'Escape') closeDrawer();
+  else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); step(1); }
+  else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
 });
-['f-device', 'f-type', 'f-text'].forEach((id) => {
-  document.getElementById(id).addEventListener(id === 'f-text' ? 'input' : 'change', draw);
-});
-draw();
+
+/* ---------------- help + routing ---------------- */
+
+$('help-open').onclick = function () { $('help').showModal(); };
+$('help-close').onclick = function () { $('help').close(); };
+$('help').addEventListener('click', function (e) { if (e.target === $('help')) $('help').close(); });
+
+const VIEWS = ['overview', 'issues', 'pages', 'compare'];
+const drawn = {};
+function route() {
+  const name = VIEWS.indexOf(location.hash.slice(1)) >= 0 ? location.hash.slice(1) : 'overview';
+  VIEWS.forEach(function (v) { $('v-' + v).hidden = v !== name; });
+  document.querySelectorAll('nav.views a').forEach(function (a) {
+    if (a.dataset.view === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  closeDrawer();
+  window.scrollTo(0, 0);
+  if (name === 'overview') drawOverview();
+  if (name === 'issues') drawIssues();
+  if (name === 'pages' && !drawn.pages) { drawPages(); drawn.pages = true; }
+}
+window.addEventListener('hashchange', route);
+route();
 </script>
 </body>
 </html>
 `
-}
-
-/** Server-side classes for the static summary cards, mirroring the client's thresholds. */
-function msClass(value, key) {
-  if (value === null || value === undefined) return 'na'
-  if (key === 'score') return scoreGrade(value)
-  return grade(key, value)
-}
-function clsClass(value) {
-  return grade('cls', value)
 }
 
 // `node scripts/survey-dashboard.mjs` re-renders the dashboard from the JSON already on disk.
@@ -1431,7 +1694,7 @@ function clsClass(value) {
 // dashboard change you can only see by re-running the survey is a change nobody reviews.
 const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (invokedDirectly) {
-  const root = path.resolve(import.meta.dirname, '..', 'survey-results')
+  const root = path.resolve(import.meta.dirname, '..', String(survey.output.results))
   // Before the first survey there is nothing to render, and "ENOENT while writing dashboard.html" is
   // a poor way to say so.
   if (!existsSync(path.join(root, 'data', 'vitals'))) {
@@ -1440,11 +1703,11 @@ if (invokedDirectly) {
   }
   const runFile = path.join(root, 'run.json')
   const run = existsSync(runFile) ? JSON.parse(readFileSync(runFile, 'utf8')) : {}
-  const baseline = path.resolve(import.meta.dirname, '..', 'survey-baseline')
+  const baseline = path.resolve(import.meta.dirname, '..', String(survey.output.baseline))
   const built = buildDashboard({
     root,
-    devices: run.devices ?? ['mobile', 'tablet', 'desktop'],
-    meta: { startedAt: run.startedAt, finishedAt: run.finishedAt, durationMs: run.durationMs, baseURL: 'http://localhost:4173' },
+    devices: run.devices ?? survey.devices.map((device) => String(device.name)),
+    meta: { startedAt: run.startedAt, finishedAt: run.finishedAt, durationMs: run.durationMs, baseURL: String(survey.site.origin || survey.site.previewOrigin) },
     // The same baseline `scripts/survey.mjs` passes, or re-rendering by hand would quietly drop the
     // comparison section from a dashboard that had it a moment ago.
     baselineDir: existsSync(path.join(baseline, 'BASELINE.json')) ? baseline : null,
@@ -1459,7 +1722,7 @@ if (invokedDirectly) {
   const t = s.traces
   if (t.recorded) {
     // The gap between produced and kept is the whole point of the keep-rule: every journey is traced,
-    // only a bad one leaves a file. Under `BSTORE_SURVEY_TRACE=all` nothing is discarded, so say so.
+    // only a bad one leaves a file. Under the survey-trace switch's `all` nothing is discarded, so say so.
     const discarded = Math.max(0, t.capturedBytes - t.bytes)
     console.log(
       `  traces: ${t.kept} kept (${fmtBytes(t.bytes)}) of ${t.recorded} recorded, ${fmtBytes(t.capturedBytes)} produced` +
