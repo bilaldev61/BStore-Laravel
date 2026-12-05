@@ -176,6 +176,37 @@ export function lighthouseAudits(): boolean {
   return flag('BSTORE_LIGHTHOUSE')
 }
 
+/**
+ * How many pages the full-site survey should visit, set by `npm run survey:all -- --limit=3`.
+ *
+ * It exists so the plumbing can be checked on three pages in a minute instead of on forty-nine
+ * in twenty minutes. Unset, the survey takes the whole sitemap, which is the point of the command.
+ */
+export function surveyLimit(): number {
+  const raw = env('BSTORE_SURVEY_LIMIT')
+  if (!raw) return 0
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`BSTORE_SURVEY_LIMIT must be a positive integer (got "${raw}").`)
+  }
+  return parsed
+}
+
+/**
+ * How the survey should handle the Chrome performance trace of each journey.
+ *
+ * `breach` is the default: record every journey, keep the file only where it was bad (INP over 200ms or
+ * CLS over 0.1), because a trace is several megabytes. `BSTORE_SURVEY_TRACE=0` switches recording off,
+ * which is how its cost gets measured rather than argued about. `BSTORE_SURVEY_TRACE=all` keeps every
+ * file: it exists to check the save path and what a clean page's trace costs before a census has to
+ * breach anything to find out.
+ */
+export function surveyTraces(): 'off' | 'breach' | 'all' {
+  const raw = env('BSTORE_SURVEY_TRACE').toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'no') return 'off'
+  return raw === 'all' ? 'all' : 'breach'
+}
+
 /** Published product count, probed once by global-setup. */
 export function productTotal(): number {
   return Number(env('BSTORE_PRODUCT_TOTAL') || '0')

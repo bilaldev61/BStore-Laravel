@@ -46,17 +46,20 @@ test.describe('Web Vitals collected for this profile', () => {
     expect(snapshot.ttfb, 'no Time To First Byte was recorded').not.toBeNull()
     expect(Number.isFinite(snapshot.cls), 'CLS is not a number').toBe(true)
 
-    // INP is reported, never demanded. Chromium only surfaces an event whose processing
-    // duration reaches the 40ms durationThreshold - and the threshold cannot be lowered - so
-    // on a local build a theme toggle is normally too quick to appear at all. Zero
-    // interactions therefore means "nothing was slow", not a failure. Lighthouse covers the
-    // same ground as a lab metric (Total Blocking Time) under a 4x CPU slowdown, which is the
-    // number a real device would show.
+    // INP is reported, never demanded. Event Timing only surfaces an interaction whose duration reaches
+    // the collector's `durationThreshold`, and that threshold has a hard floor: Chromium rounds
+    // durations to 8 ms and clamps the threshold at 16 ms. Helpers used to read 40 here on the belief
+    // that nothing lower was delivered, which cost a census row its only measurement (a 32 ms click),
+    // so the floor is 16 now and the snapshot itself reports what it was measured against.
+    // Zero interactions therefore still means "nothing reached the floor", not a failure. Lighthouse
+    // covers the same ground as a lab metric (Total Blocking Time) under a 4x CPU slowdown, which is
+    // the number a real device would show.
+    const floor = snapshot.inpFloor ?? 40
     if (snapshot.interactions === 0) {
       expect(snapshot.inp, 'nothing crossed the event threshold, yet INP was measured').toBeNull()
       testInfo.annotations.push({
         type: 'inp',
-        description: 'no interaction reached the 40ms Chromium event threshold - the app responded faster, so no INP sample exists locally',
+        description: `no interaction reached the ${floor}ms Event Timing floor - the app responded faster, so no INP sample exists locally`,
       })
     } else {
       expect(snapshot.inp, `${snapshot.interactions} interaction(s) were counted but INP is null`).not.toBeNull()

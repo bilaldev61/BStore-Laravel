@@ -66,6 +66,7 @@ frontend/
   playwright.config.ts              dev-server target (Vite on :5173)
   playwright.preview.config.ts      production-build target (vite preview on :4173)
   playwright.audit.config.ts        the same, with the Lighthouse pass switched on
+  playwright.survey.config.ts       every page in the sitemap, one row per page per device (§7)
   tests/browser/
     tsconfig.json                   types for the suite only
     config.ts                       the config factory all three entry configs share
@@ -79,14 +80,19 @@ frontend/
     helpers/catalog.ts              search, sort, category filters, URL/grid agreement
     helpers/product.ts              open a listing, read its title
     helpers/forms.ts                enquiry form + the write gate
-    helpers/vitals.ts               local LCP/INP/CLS/FCP/TTFB collector (advisory)
+    helpers/vitals.ts               local LCP/INP/CLS/FCP/TTFB collector, with attribution (advisory)
+    helpers/trace.ts                Chrome performance trace over CDP, kept only for bad journeys (§7)
     helpers/audit.ts                Lighthouse as a library, driven by Playwright's Chromium
+    helpers/sitemap.ts              the survey's page list, read from public/sitemap.xml
     helpers/throttle.ts             the backend's 60 requests/minute, handled not fought
     journeys/01-homepage.spec.ts    Visitor 1
     journeys/02-search.spec.ts      Visitor 2
     journeys/03-product-detail.spec.ts  Visitor 3
     journeys/04-enquiry.spec.ts     Visitor 4
     journeys/05-performance.spec.ts Web Vitals per profile + the Lighthouse audit
+    survey/pages.spec.ts            the census: vitals, Lighthouse and a thumbnail for every page
+  scripts/survey.mjs                `npm run survey:all` - build, preview, run, render, summarise
+  scripts/survey-dashboard.mjs      renders dashboard.html and survey-results.json from the data on disk
 ```
 
 No application source file is part of the measurement. The storefront is instrumented by the
@@ -140,6 +146,35 @@ npm run test:browser:audit                   # the same build, plus a Lighthouse
 The audit is its own command rather than part of every run: it takes its own build plus about a
 minute per profile, and 95% of the time you want to know whether the app *works*, not why it is
 slow. §7 covers what it produces.
+
+The census over every page, when you want to know what to fix first rather than whether the app is
+still green:
+
+```powershell
+npm run survey:all                     # every sitemap page, mobile profile
+npm run survey:all -- --tablet         # or --desktop
+npm run survey:all -- --all            # all three, ~45 minutes, 147 rows
+npm run survey:all -- --mobile --limit=3 --open    # check the plumbing before committing to an hour
+npm run survey:baseline                # pin the run on disk as the "before" half of a comparison
+npm run survey:baseline -- --status    # what is pinned, and when it was measured
+```
+
+`survey:all` runs `npm run sitemap` itself before anything else (§7), and pins a baseline first if the
+folder holds a run and `survey-baseline/` holds none, so the 45 minutes you are about to spend cannot
+destroy the only "before" you had.
+
+The `--` before a flag is not decoration: npm 12 rejects an unknown flag placed before it, so
+`npm run survey:all --tablet` dies with "Unknown cli flags" before the wrapper ever runs. Older npm
+versions turned those flags into `npm_config_*` variables, which the wrapper still reads as a
+fallback, so both spellings work and only one of them is documented as correct.
+
+A run leaves three kinds of thing in `survey-results/`: `dashboard.html` to read, `survey-results.json`
+to parse (§7), and the expensive raw data behind both - Lighthouse reports, thumbnails, and a Chrome
+performance trace for the journeys that were bad enough to earn one (§7).
+
+It writes only to `survey-results/` and no measured number can fail it - only a broken run can
+(a route that errored, a page that hit the limiter, a missing report). §7's "Surveying every page"
+covers what one row contains and why the gate stays separate.
 
 One journey, one profile:
 
@@ -234,6 +269,7 @@ both.
 | `BSTORE_ALLOW_REMOTE` | off | permit a non-local origin at all |
 | `BSTORE_CONFIRM_NOT_PRODUCTION` | - | must literally equal `staging` before a remote origin is accepted |
 | `BSTORE_LIGHTHOUSE` | off | run the Lighthouse pass; set by `playwright.audit.config.ts`, not by the shell |
+| `BSTORE_SURVEY_TRACE` | `breach` | survey traces: record every journey and keep the file where INP > 200 ms or CLS > 0.1 (`all` keeps each file, `0` records none) |
 
 **Workers default to 1** because of the backend, not Playwright: `php artisan serve` is the
 single-threaded built-in web server, so two contexts each asking for categories, banners,
@@ -389,10 +425,13 @@ document measures a browser this machine launched, which means:
 - it is one device, one network, one location, and a cold cache unless a journey warms it;
 - the p75 across your real visitors is not something a local tool can produce, because your real
   visitors are not on this machine;
-- **INP is effectively unmeasurable here** - Chromium's Event Timing only reports an interaction
-  whose processing duration reaches its 40 ms threshold, which cannot be lowered, so a fast local
-  app records zero interactions (§9 item 4). Lighthouse covers that ground as TBT under a 4x CPU
-  slowdown instead.
+- **INP is a floor here, not a field measurement** - Chromium's Event Timing reports an interaction only
+  once its duration reaches the observer's `durationThreshold`, and the spec clamps that value to 16 ms
+  with reported durations quantised to 8 ms. `helpers/vitals.ts` asks for 16; the 40 it asked for
+  earlier was chosen on the belief that nothing smaller is ever delivered, which is false - the mobile
+  `/about-us` theme click measures 32 ms on the production build and was simply absent from that run.
+  A row with no INP now names its own floor instead of printing `n/a` (§9 item 4). Lighthouse covers
+  that ground as TBT under a 4x CPU slowdown instead.
 - nothing accumulates: there is no trend line, no alert when a deploy regresses mobile LCP, and
   no record of what a visitor in another country experienced.
 
@@ -443,6 +482,333 @@ If `chrome-launcher` cannot start the browser, the test throws rather than repor
 missing Chrome looks identical to a catastrophically slow site otherwise, and the second is a
 finding while the first is a broken run.
 
+### Surveying every page
+
+Four routes are the gate. `npm run survey:all` is the census: the same two instruments - Lighthouse
+for the throttled lab number, `helpers/vitals.ts` for the unthrottled journey number - run over
+every public page in the sitemap and land in one sortable HTML file.
+
+```powershell
+npm run survey:all -- --all
+```
+
+**Where the page list comes from.** `tests/browser/helpers/sitemap.ts` reads `public/sitemap.xml`
+(the same file `npm run sitemap` generates from the live catalog and the same list robots.txt
+serves), keeps pathnames, drops query-string variants like `/products?category=cameras` because
+they are the same rendered page over different data, and drops every robots-disallowed prefix - the
+account, order, vendor and admin surfaces - because a page a crawler cannot reach is not a page a
+visitor can be slow on. It reads synchronously at collection time, before the first `test()`, which
+is the only moment Playwright allows a test to be declared, and the run prints what it dropped:
+`49 pages from public\sitemap.xml, dropped 0 query-string variants, dropped 0 login-only paths`.
+A missing sitemap is generated first; if it cannot be generated the run stops rather than
+measuring nothing.
+
+`scripts/survey.mjs` regenerates that file on every run rather than only when it is missing. The
+sitemap is the page list, so a census reading a stale one measures the site as it was the last time
+someone remembered to build it - which is how a new route stays unmeasured for a month. The generator
+takes a couple of seconds against the running backend; if it fails and an older sitemap is on disk,
+the run says so and measures that rather than refusing to start.
+
+**What one row holds.** Per page × device: the four Lighthouse categories (the `'seo'` added to
+`onlyCategories` is the whole cost to the shared helper - the gate asserts on metrics, not
+categories, so its verdict cannot move), LCP / FCP / TBT / Speed Index and the top three fixes with
+their estimated savings; then from the journey pass INP, the full CLS including what shifted while
+scrolling, the element that moved, and TTFB; plus a 320 px thumbnail and a link to that page's full
+Lighthouse HTML report. The dashboard sorts on any column, worst first by default, groups the
+columns into Core Web Vitals / Performance / Accessibility / Best Practices / SEO, filters by device
+and by page type, and colours each cell against Google's published cut-offs - with `n/a` for
+whatever was not measured, because an unmeasured metric rendered green is a lie with better manners.
+
+**Naming the cause, not just the number.** A red INP cell says a click was slow; it does not say whose
+fault it is. A CLS cell says a layout moved; it does not say what moved, when, or because of what. Two
+more browser APIs are collected during the same journey and both land in the dashboard's `cause` column
+group:
+
+- **Long Animation Frames** (`long-animation-frame`) report every turn of the event loop slower than
+  50 ms and each script that ran inside it, with its `sourceURL` and `sourceFunctionName`. The journey's
+  worst interaction is matched to the frame that overlaps it, and that frame's heaviest script becomes
+  the row's blame, copied out of the census log:
+  `INP 160ms (click on svg.lucide.lucide-moon) = input delay 13ms + handling 2ms + next paint 145ms,`
+  `caused by about 40ms of script in a 63ms frame, with no call the browser would name - open the trace`
+  `to see what ran [63ms frame]`. Splitting INP into delay / handling / next paint is what makes it
+  actable - 2 ms of handling says the handler is innocent and something else held the queue - and the
+  blame is only asserted when a frame really overlaps the interaction, because a long frame during
+  hydration is a load problem, not an INP one. Across the 147 journeys that rule decided **16 blamed**,
+  **130 said `no long animation frame overlapped it`**, and one had no interaction to blame anything on.
+  Where an overlapping frame is render-dominated instead of script-dominated the row gets a third
+  sentence - `browser rendering, not script: Nms of style, layout and paint in a Nms frame` - which this
+  build has never printed, because no click here landed on a frame whose rendering outweighed its
+  script.
+
+  The 16 blames named no function, and that is worth stating rather than smoothing over: each of those
+  overlapping frames reported script *time* with an empty script list, so there was nothing to name. The
+  same 147 journeys did record **375 scripts that Chromium named** (`Qe()` in `index-BLZ2qqjN.js` on the
+  build, `performWorkUntilDeadline` in `react-dom_client.js` on the dev server), so the code will print a
+  name when the blamed frame has one - it just never found one on the frame that overlapped a click. That
+  is the honest boundary of LoAF, and the reason both sentences above end by pointing at a trace file
+  instead of pretending to know more.
+- **Layout-shift sources**, against a timeline the collector keeps itself. Every image load, font
+  application, DOM insertion, scroll sample and press is marked with a timestamp as it happens, and a
+  shift is attributed to the most causal mark within 1.5 s: an image, a font or an insertion wins over a
+  scroll mark, because those are causes while scrolling is only a condition, and the gap to every
+  candidate is kept in `clsNear` so a reader can disagree with the ranking. The row then holds a
+  sentence instead of a score, again from the census:
+  `CLS 0.0030 a.inline-flex.shrink-0 "Beauty & Health" 0.8s in, at the top, before any scrolling, after`
+  ` the page had settled (down 0px): Inter loaded - text reflowed when the webfont applied`.
+  A font mark is either a family applying (`loadingdone`, which names it) or the end of font loading
+  (`document.fonts.ready`, printed as `the last webfont finished loading`) - the second is a milestone
+  rather than a face, and it is worded that way because the mark's text becomes the sentence's subject.
+  The census sitting on disk predates that wording, so five of its rows still read `all fonts ready`.
+
+  One ranking rule the census forced. The shifted element's own before/after rect is available, so a
+  shift knows whether the element *resized* or was merely *pushed*. When its height changed by 32 px or
+  more, an insertion outranks a webfont - because on this app the tablet footer shift is a 205-503 px
+  height change, and no font swap moves a box half a screen. Every one of those 45 rows had a node
+  insertion within 1.5 s that the old ranking lost to a font 209 ms away, so the site's headline defect
+  was being blamed on Inter. The sentence now leads with the measured fact:
+  `CLS 0.3163 footer.relative.mt-16 "Secure checkoutEncrypted payment" 1.4s in, at the top, before any`
+  ` scrolling, after the page had settled (up 676px): its own box changed height by 503px - 1 node(s)`
+  ` inserted, with no space reserved for it`.
+
+The dashboard shows that as `CLS when` (milliseconds after navigation, scroll position, how far the
+element moved, and which page stage it landed in: parsing / loading / settled), `CLS why` (the element
+plus its cause), and `INP script (LoAF)`; the summary counts the causes across rows, since a column of
+prose cannot be sorted. `clsStage` is stored as its own field for exactly that reason - `clsWhen` is the
+sentence built from it. Attribution is observation, not measurement, and the JSON carries that as a
+caveat rather than hiding it. Two gaps are filled rather than papered over: Event Timing hands back the
+click with no element at all, because React has replaced the node the press landed on, so the
+collector's capture listener records the element itself and `attributeInp` matches it back by timestamp
+(§9 item 14); and a shift with nothing causal in range stays `unknown` and says so.
+
+**A Chrome performance trace, kept only where it is worth the disk.** Where a page is genuinely bad the
+useful artefact is not a number but a profile, so `helpers/trace.ts` opens a CDP session
+(`context.newCDPSession(page)`), sends `Tracing.start` before the journey, `Tracing.end` after it, and
+drains the stream handle the `tracingComplete` event reports through the `IO` domain. This is Chrome's
+own main-thread flame chart - script evaluation, event handlers, style, layout, paint - and not
+Playwright's trace viewer, which records actions and snapshots for debugging the test. The dashboard row
+links the file and tells the reader where to take it: **open in Chrome DevTools > Performance** ("Load
+performance profile"). There is no Playwright API for it and nothing was installed for it: `Tracing` and
+`IO` are the DevTools protocol, which Playwright already exposes for Chromium.
+
+Two of its decisions came from measuring on this machine rather than from a recipe:
+
+- **Which categories.** `devtools.timeline`, `disabled-by-default-devtools.timeline` plus its `.frame`,
+  `v8`, `blink.user_timing`, `user_timing`, `latencyInfo`, `RendererScheduler`. The
+  `disabled-by-default-devtools.timeline` entry is load-bearing, not noise: it is the only category that
+  emits `TracingStartedInBrowser` and `RunTask`, which is how DevTools builds the process tree and the
+  main-thread task bars - without it the panel opens on an empty timeline, and four of the six category
+  sets tried did precisely that. The wider set these were selected out of cost 13.4 MB on a `/products`
+  journey and 53.9 MB on the homepage, which a 147-row census cannot carry, and `toplevel` alone was
+  2.9 MB of browser-process mojo and watcher events. JS call stacks were dropped after two attempts:
+  the `...timeline.stack` category emitted no `Sample` events with or without
+  `traceConfig.enableSampling`, and `traceConfig` cannot be combined with `categories` at all, so
+  chasing stacks meant giving up the timeline for nothing measured (§9 item 15). Function names come
+  from Long Animation Frames instead, which is the other half of why a trace is a link and not
+  something this suite parses.
+- **How it crosses the wire.** `Tracing.start` asks for `streamCompression: 'gzip'` and Chrome honours
+  it - 5,490,461 JSON bytes arrived as 357,268 in one probe, about 15x less - and the helper gunzips
+  before writing, so the file on disk is plain JSON. DevTools opens compressed traces, but that support
+  is not assumed; what a colleague finds in `survey-results/traces/` is a file they can drag in without
+  reading this paragraph first.
+
+Chrome traces every journey, because nothing can know in advance which one will be bad; the **keep** is
+decided once the numbers exist and writes nothing otherwise. A file lands in `survey-results/traces/`
+only where journey INP > 200 ms or journey CLS > 0.1 - Google's own "good" boundary, the same two bands
+the dashboard colours against - which is the whole reason for the rule: measured here, a kept file is
+3.9-4.4 MB, out of the 1.9-8.4 MB of JSON every single journey produced. Discarded traces are still
+counted in the summary (`recorded`, `capturedBytes` and `wireBytes`
+beside `kept` and `bytes`), because the honest price of the option includes the files it threw away.
+`BSTORE_SURVEY_TRACE=0` skips the recording entirely, which is how that price got measured, and `=all`
+keeps every file, which is how the save path was tested on pages too healthy to trigger it. A trace can
+never fail a row: a ring-buffer overflow (`dataLossOccurred`), a missing stream or a stalled
+`tracingComplete` is a note on the row instead.
+
+**survey-results.json, for a reader that is not a person.** `dashboard.html` and
+`survey-results/survey-results.json` are written by the same `buildDashboard` call from the same rows,
+so they cannot disagree about a number. The file is schema `bstore-survey/1` and carries `tool` (which
+command, and which instrument produced which column), `run`, `baseURL`, `thresholds`, `caveats` - the
+lab-versus-journey and attribution-is-observation warnings sitting next to the numbers instead of only
+on the page - `files` (where the reports, thumbnails and traces live), `summary` and `rows`.
+
+`summary` is the prioritisation: `rows`/`pages`, `byDevice` (perf, a11y, bp, seo, LCP, TBT, CLS, INP,
+TTFB per profile), `worst` (five rows with their mover, their cause and their trace), `fixes` (top
+8, each with the page count that says whether it is a project task or trivia), `causes` and
+`frameCauses` (the CLS phases and LoAF blames counted across rows, with an example sentence each), and
+`traces`. `rows` is one object per page × device with every field the dashboard shows - the metrics, the
+attribution (`clsAt`, `clsStage`, `clsWhen`, `clsPhase`, `clsCause`, `clsWhy`, `clsNear`, `clsMovedBy`,
+`inpEvent`, `inpDelay`, `inpProcessing`, `inpPresentation`, `inpCause`, `inpFrameMs`), the top fixes,
+the trace (`trace`, `traceBytes`, `traceCaptured`, `traceWire`) - plus the untouched `journey` and
+`lighthouse` objects, which the HTML drops on purpose: embedding 147 full audit payloads would be a
+several-megabyte page for a table that shows three lines per row.
+
+So "which three tablet pages are worst and what should be fixed first" is a query rather than a
+screenshot, and `node scripts/survey-dashboard.mjs` rebuilds both files from the data on disk when the
+answer needs re-wording instead of re-measuring.
+
+**Why it cannot be mistaken for the gate.** It writes only inside the git-ignored
+`survey-results/` (§9 item 13 says why it is not in `test-results/`), and `journeys/05-performance.spec.ts`
+is untouched: the four-route gate and its ratchet remain the only place a *number* decides whether a
+run is green. Every assertion the census makes is about the run rather than the app - a rate-limited
+page, a Lighthouse `runtimeError`, fewer rows than pages - so a slow page is reported, not failed, and
+the dashboard is a prioritisation tool rather than a second gate.
+
+**Why it survives its own length.** Forty-odd minutes is long enough to be interrupted, so each
+route's result is written the moment it lands (the `onAudit` callback) rather than at the end: a
+`runtimeError` on route 30 of 49 leaves 29 finished audits on disk instead of nothing. A truncated
+run therefore still produces a dashboard, with `no Lighthouse report` on the rows that never got one,
+and the row count is compared with the page count so a short run says so instead of looking
+complete. One page at a time is the default and `BSTORE_WORKERS=1` makes it explicit, so the run
+sits near 32 API calls/minute against the backend's 60 rather than tripping the limiter forty-nine
+times.
+
+**What it costs.** Measured on this machine, production build, one worker: two full `--all` runs took
+42.2 and 43.3 minutes - 13.6-14.4 min per profile. The split inside each profile is about six minutes
+of journey passes (49 pages: navigate, scroll, click, screenshot) and 7.5-8.1 minutes of Lighthouse
+(≈ 10 s a route, four categories, cold cache every time). A single device is therefore a quarter of
+an hour, which is what `--limit=3` is for when only the plumbing has changed.
+
+Adding the attribution and the trace did not move the clock: the census that first recorded 147 traces
+(R3 below) took 43.6 min, and the one that re-measured the site after the ranking fix (R4) took 45.0
+min, against the 42.2 and 43.3 of R1 and R2, which had neither. What it did add is bytes - Chrome
+produced **583 MB** of trace JSON across the 147 journeys, of which **43.7 MB** crossed CDP (gzip, 13x)
+and the keep-rule wrote **46 files / 195 MB** to disk: 45 tablet pages over CLS 0.1 plus one mobile page
+(`/products/sneakers`, 0.160). No INP breach earned a file, because no journey in any run has crossed
+200 ms. That is the number to weigh before turning `BSTORE_SURVEY_TRACE=all` on for a full census, and
+the reason `=0` exists: the journey measurements and the dashboard do not need the traces to be useful.
+
+**What the full runs saw**, 49 pages × 3 devices, same build as §10's four-route table. Read it beside
+that table, not instead of it: the gate answers "is the app still green", this answers "how wide is
+the problem". Four `--all` runs were measured, labelled here **R1** (42.2 min), **R2** (43.3), **R3**
+(43.6) and **R4** (45.0), because they are not equally informative: R1 and R2 ran before attribution
+existed, so they can speak to a score or a count and never to a cause; R3 had the LoAF and CLS columns
+on the ranking that has since been fixed; R4 ran after the resize rule and is the only run whose rows are
+still on disk, so every sentence quoted below is R4's. R1's and R2's logs survived on disk
+(`survey-run-1.log`, `survey-all.log`), which is where their counts come from; R3's did not.
+
+- **LCP is the site, not a page.** Lab LCP exceeded the published 2500 ms on 49 of 49 mobile routes in
+  R1, 48 of 49 in R2 and 49 of 49 again in R4; on tablet 49, 48, 49; on desktop never (worst 1555,
+  2141, 1351 ms). R4's worst were 4840 ms mobile and 5507 ms tablet. The four-route table showed four
+  breaches because it measured four routes, and the routes it left out were not better.
+- **The tablet layout shift the gate sees once is the site's own footer.** `footer.relative.mt-16`
+  (the "Secure checkout / Encrypted payment" block) is the top mover on 45 of 49 tablet journeys in R4
+  and fills all five worst rows in R1 and R2. Lab CLS came in at 0.196 exactly on 10 tablet routes in
+  R1, 17 in R2 and 22 in R4, 0.19 or worse on 21 in R1 and 32 in R2, worst 0.227, 0.228, 0.227 across
+  those three runs. In R4 Lighthouse's own `Layout shift culprits` insight fired on 44 tablet rows and
+  on no desktop or mobile row, which is exactly the set of tablet rows whose lab CLS crossed 0.1 (25 in
+  R1, 34 in R2).
+- **The journey pass scrolls, so it sees more than Lighthouse ever will.** Tablet journey CLS crossed
+  0.1 on 45 of 49 pages in R1, R2 and R4 alike; how far past it goes is the unstable part - 10 pages
+  over 0.25 with a worst of 0.345 in R1, none over 0.25 with a worst of 0.229 in R2, 1 page over with a
+  worst of 0.318 in R4. Desktop stayed under 0.1 on every page in every run counted; mobile stayed under
+  it in R1 (worst 0.078) and R2 (0.094) and crossed once in R4 (`/products/sneakers`, 0.160) - which is
+  both the only non-tablet trace the census kept and proof that "45 of 49" is a measurement, not a law.
+  Same machine, same build, unthrottled in all of them - the difference is the viewport, which is what
+  §9 item 7 concluded from four routes and 49 now confirm.
+- **Performance is not the only category with work, it is the only one with a price tag.** Best
+  practices 100 on all 147 rows, accessibility 92-100, SEO 91-92 in R4 - and a 92 is not a quiet column,
+  it is a named failing audit: `color-contrast` on 48 of 49 pages (144 rows) and `target-size` on 3 of 49
+  (5 rows), with `meta-description` missing on 49 of 49 in SEO. Those counts come from the `checks` field
+  `helpers/audit.ts` now harvests from all four categories, so the dashboard lists them beside the
+  timings rather than leaving a 92 unexplained.
+- **The fix list is one line long.** `render-blocking-insight` on 49 of 49 pages in every run, at a mean
+  of 864 ms a row in R4 (862 in R1, 897 in R2) - and the mean hides the shape, since the unthrottled
+  profile pays a median 356 ms while mobile pays 1060 and tablet 1074. Efficient cache lifetimes and
+  image delivery each on 47 of 49 (~200 KB and ~150 KB); everything else on two pages.
+  That is the same three items §10 names from four routes, now with the count that says whether they are
+  a project task or trivia.
+- **The census now names the cause as well as the page.** Counted over the breached rows only, R4's
+  `why the layout moved` reads **content - 45 of 49 pages, worst journey CLS 0.318** and **font - 1 of
+  49, worst 0.160**. R3, the same census one ranking fix earlier, reached the opposite verdict and
+  blamed the tablet footer on Inter, because a webfont mark outranked a nearer node insertion whenever
+  both were in range, and this site's shifted footer resizes by 205-503 px. That is the difference
+  between changing the font strategy and reserving a height - two different tickets - which is the whole
+  argument for ranking by what the element's own rect did (the resize rule above); R3's own counts are
+  quoted nowhere here because its log was not kept. `frameCauses` is empty in every run: no journey
+  produced an INP over 200 ms, so nothing has ever needed a LoAF blame.
+- **INP names the interaction, not the busiest event.** 146 of 147 rows carry a value in R4;
+  the exception is a mobile page whose single deliberate click finished under the 40 ms
+  `durationThreshold` that run collected with (the collector asks for 16 now), and the row prints which
+  floor it was rather than a bare `n/a`. Worst 160 ms desktop, 136 ms tablet, 96 ms mobile.
+  `interactions` is 0 or 1 because the journey clicks exactly once - the hover and pointer-move entries
+  the earlier definition folded in have no `interactionId` and are not interactions (§9 item 14). R2
+  shows what folding them in cost: it logged a desktop row at exactly 200 ms (`/products/headphones-max`,
+  "good", off a 31-"interaction" count), which is the boundary the trace keep-rule watches. It is still a
+  floor, and §9 item 4's note about the collector's `durationThreshold` applies to every number in that
+  column.
+
+### What the dashboard does with a run
+
+The census writes three things beside the metrics, all of them from data already collected - none costs a
+minute of measurement.
+
+**Failed checks by category.** `helpers/audit.ts` used to harvest findings from the performance category
+only, which is why an accessibility score of 92 arrived with no explanation attached. It now walks the
+audit refs of `accessibility`, `best-practices` and `seo` as well and stores the ones that failed -
+`score < 0.9`, skipping `manual`, `notApplicable`, `error` and `informative` - into a `checks` array on
+each audit row, with the audit id, its title, the score, its `displayValue` and up to three elements
+blamed (`node.selector`, falling back to `node.path`). The dashboard groups them by category and counts
+**distinct pages**, not rows, so the line reads `Document does not have a meta description - 49 of 49
+pages (147 page+device rows)`; the same three figures on a `--all` run would otherwise triple every
+count. A table column carries the same list per row.
+
+R4's rows were written before the field existed, so they were not lost: every Lighthouse HTML report
+embeds its full LHR as `window.__LIGHTHOUSE_JSON__`, and `node scripts/survey-baseline.mjs
+--backfill-live` (or the same code path while snapshotting) extracts `checks` from `reports/*.html` into
+the JSON. That is how the three counts quoted above - `meta-description` 147 rows / 49 pages,
+`color-contrast` 144 / 48, `target-size` 5 / 3 - describe the run that was already measured. A row whose
+report is gone is counted as "no check data" and the dashboard says so rather than showing a clean list.
+
+**A stated INP floor.** A null INP used to render as `n/a`, which is how a missing measurement gets read
+as a fast page. The collector records the `durationThreshold` it used (`inpFloor`), and the row now
+prints `the click finished under the 40 ms Event Timing floor, so no entry was delivered`, or
+`no click registered`, depending on which happened. Rows written before the field existed are read as
+the 40 ms that was in force then, not the 16 in the code today.
+
+**The viewport label.** The tablet rows are run through Lighthouse's *mobile* preset at an 820x1180
+viewport, which reads as a bug when the hover text says `mobile · 820x1180 @2x`. The dashboard renders
+`tablet viewport, mobile emulation: 820x1180 @2x · simulate 150ms/1638.4kbps/cpu 4x` on every Lighthouse
+column; `helpers/audit.ts` keeps storing its own machine-readable order.
+
+### Comparing a run against the baseline
+
+`npm run survey:baseline` copies `survey-results/data`, `survey-results.json` and `run.json` into
+`survey-baseline/` - outside `survey-results/`, because `scripts/survey.mjs` deletes that folder at the
+start of every run and would otherwise destroy the "before" half of the comparison. The baseline is
+pinned: a survey run compares against it and never replaces it (`--force` re-pins, `--status` reads).
+`survey.mjs` takes the snapshot itself if none exists and the disk has a run to snapshot.
+
+`compareRuns` in `scripts/survey-dashboard.mjs` joins the two runs by `device|pathname` through the same
+`readRows`, so both sides carry identical fields, and writes a per-row `baseline` object into the
+HTML rows and `survey-results.json`. Summary and per-row table then show `CLS 0.200 → 0.020` with a
+confidence word next to it, and the failed-check list gains `gone / fewer / more / new` by page count.
+Pages present in only one run are listed rather than dropped - that is the sitemap step reporting the
+routes it newly found.
+
+**Why every delta carries a noise word.** Three `--all` runs of *unchanged* code, same machine, same
+build, compared page by page (441 same-page pairs): the spread within one page across runs was
+
+| Lab metric | median | p75 | p95 | max |
+| --- | --- | --- | --- | --- |
+| LCP | 153 ms | 259 | 631 | 1644 |
+| FCP | 49 ms | 142 | 518 | 2639 |
+| TBT | 35 ms | 65 | 157 | 228 |
+| Speed Index | 89 ms | 252 | 1019 | 29082 |
+| CLS | 0.017 | 0.078 | 0.196 | 0.206 |
+| Perf score | 3 | 7 | 14 | 22 |
+| a11y / bp / seo | 0 | 0 | 0 | 0 |
+
+and 50 of the 441 CLS pairs changed Google band on their own, with 34 for LCP, 32 for FCP, 48 for TBT
+and 4 for Speed Index. So a raw delta is not a finding: `NOISE` in `scripts/survey-dashboard.mjs` holds
+the measured p75 and p95, and a change is labelled `within noise`, `possible` or `beyond noise`. The last
+line of that table is the useful one - a11y, bp and seo did not move by a single point on any of the 147
+rows in any of the three runs, which is why the failed-check comparison needs no floor at all and can say
+`fixed` outright. Journey INP, journey CLS and TTFB are `null` in the table: their per-row files are
+overwritten by the next run, so their noise is real but unmeasured, and a delta there is labelled
+`noise unmeasured` instead of coloured.
+
+Only the presentation costs anything. `node scripts/survey-dashboard.mjs` re-renders the dashboard and
+the JSON from the data on disk, so a column can be changed and looked at without spending forty minutes.
+
 ---
 
 ## 8. The performance workflow
@@ -472,7 +838,8 @@ finding while the first is a broken run.
    Teardown reads stay inside a best-effort `try/catch`; the error assertion sits deliberately
    outside it, because swallowing a real error there would put the blind spot back.
 6. **Compare profiles.** Every test writes `test-results/vitals/<project>--<test>.json` with the five
-   metrics plus the elements behind the layout shifts (`clsShifts`), the target and the base URL, so
+   metrics plus the elements behind the layout shifts (`clsShifts`), the attribution the survey's
+   dashboard reads (`longFrames`, `worstEvent`, `markers`, `targets`), the target and the base URL, so
    a profile comparison is a diff. Roughly:
    ```powershell
    Get-ChildItem test-results\vitals\*.json | ForEach-Object { $j = Get-Content $_ -Raw | ConvertFrom-Json
@@ -534,6 +901,11 @@ Reported honestly, each with what was done about it.
    which keeps the original TTL. The pre-test reservation was added after a 33-test preview run
    still managed to overflow the shared window on its last few tests: counting only the
    previous test's spend is not enough when every context shares one IP.
+   **The one gap pacing cannot close** is between runs rather than inside one: the counter lives in the
+   worker and dies with it, so a second run started the moment the first finishes can still land in the
+   same rolling minute. That is exactly what happened to a tablet search test of §10's dev run - a 429 on
+   the category tile, which passed in 8.2 s when the file was re-run 75 s later. Leave a minute between
+   runs; nothing in the suite can see what the previous process spent.
    **Not done on purpose:** raising the limit in `AppServiceProvider` for the suite's comfort.
    If you want a faster run, the one-line change is
    `Limit::perMinute((int) env('API_THROTTLE_PER_MINUTE', 60))` plus
@@ -550,14 +922,18 @@ Reported honestly, each with what was done about it.
    `/products?search=…` with nothing else, and Clear goes to `/products`. That is the app's
    contract, not a test bug, so journey 02 asserts it; the sort step now runs against a
    category grid, where the sort pills merge into the existing params.
-4. **INP is often unmeasurable locally.** Chromium's Event Timing does not report an interaction
-   whose processing duration is under its 40 ms `durationThreshold`, and that threshold cannot
-   be lowered. A theme toggle on a warm dev build is normally faster than that, so
-   `interactions === 0` means "nothing was slow" - the opposite of a failure. The Web Vitals test
-   asserts consistency instead (zero interactions implies null INP; any counted interaction implies a
-   non-null value) and reports the case. This is why the interactive number in this suite is
-   Lighthouse's Total Blocking Time under a 4x CPU slowdown: a lab metric that estimates what a real
-   device would do, rather than a field metric this machine cannot produce.
+4. **INP is often unmeasurable locally, and the cause was a setting, not a limit.** Chromium's Event
+   Timing delivers an interaction only when its duration reaches the observer's `durationThreshold`;
+   the spec clamps that option to a 16 ms minimum and quantises `duration` to 8 ms. This collector asked
+   for 40 on the belief that nothing below it is delivered - it is, and that is how a 32 ms theme-toggle
+   click on production `/about-us` disappeared from an otherwise complete column - so it now asks for 16
+   and stores the floor it used in every snapshot (`inpFloor`). A warm local build is still fast, so
+   `interactions === 0` means "nothing slow enough to report", the opposite of a failure, and the census
+   says which floor a row was collected at instead of printing `n/a`. The Web Vitals test asserts
+   consistency instead (zero interactions implies null INP; any counted interaction implies a non-null
+   value) and reports the case. This is why the interactive number in this suite is Lighthouse's Total
+   Blocking Time under a 4x CPU slowdown: a lab metric that estimates what a real device would do, rather
+   than a field metric this machine cannot produce.
 5. **The phone drawer is not clickable where you would expect.** Its only close affordance is a
    full-screen backdrop (`aria-label="Close menu"`) whose geometric centre sits under the
    slide-in panel, so a default click is intercepted forever. It is also a *substring* trap:
@@ -658,19 +1034,87 @@ Reported honestly, each with what was done about it.
     functional run, so `npm run test:browser:preview` being green says nothing at all about
     performance. Before you report an audit result, confirm the reports exist (§7's "Verifying it is
     really wired") and that the test is listed as passed rather than skipped.
+13. **The census cannot live in `test-results/`, because Playwright empties that directory before
+    every run.** The first full `npm run survey:all -- --all` wrote its 147 rows, 147 Lighthouse
+    reports and the dashboard under `test-results/survey/`, which is where test output normally goes.
+    Running the untouched 4-route gate immediately afterwards - to confirm the shared `audit.ts`
+    change had not disturbed it - erased every byte of it. The wipe is `outputDir` behaviour: it is
+    silent, it happens before the first test, and it does not care that the folder held forty minutes
+    of measurement rather than traces. The survey therefore owns `survey-results/` (git-ignored), and
+    the general rule is worth keeping: anything expensive that a later test run must not eat belongs
+    outside the test runner's own output directory.
+14. **Event Timing is not a list of interactions, and its `target` is usually gone.** Both halves of the
+    INP attribution came out of one probe that dumped every `event` entry of a real homepage journey -
+    106 entries, each with its `interactionId`, `target` and the three INP parts.
+
+    *Which entries are interactions.* The journey's worst "interaction" was a **176 ms `pointerover`** -
+    the mouse crossing the page on the way down - and the row read
+    `INP 176ms (pointerover on an unknown node)`, which is a number shaped like INP that no shopper ever
+    experienced. Filtering by event name would have been a guess; Chromium ships the answer. Every real
+    user interaction gets an `interactionId`, shared by its `pointerdown`, `pointerup` and `click`, and
+    hover and move events have none - across the probe's 106 entries, not one of the `pointerenter`,
+    `pointerleave`, `pointerover`, `mouseover`, `pointerout` or `mouseout` entries carried an id, and only
+    `pointerdown`/`pointerup`/`click` did (all three with `7506`). The collector now skips entries with no
+    id, counts distinct ids for `interactions`, and breaks the three-way duration tie towards `click`,
+    because a developer reads "click" as the interaction and `pointerup` as an event.
+
+    *Which element.* The same probe reported `target: null` on all three entries of the click that set
+    INP: Event Timing holds a weak reference, and the storefront's React re-renders the node the press
+    landed on before the entry is delivered. Saying `an unknown node` on a row that exists to be acted
+    on is not good enough, so `installVitalCollector` records the element itself from a capture-phase
+    listener (`vitals.targets`), and `attributeInp` back-fills the worst event from the nearest press
+    within 250 ms - which works because `event.timeStamp` and `entry.startTime` are both measured from
+    the same time origin. The same run now reads `INP 160ms (click on svg.lucide.lucide-moon)`. Layout
+    shifts do carry their nodes, but their `previousRect`/`currentRect` serialise to `null` out of
+    `evaluate`, so the distance moved is read from the rect that is present and `delta` stays null when
+    it is not, rather than being invented.
+15. **Chrome's `Tracing.start` is worth reading the protocol for, because three plausible things about
+    it are false.** Probed against Playwright's bundled Chromium 159 with six category sets on the same
+    journey:
+
+    - **`categories` and `traceConfig` cannot both be sent.** Chrome answers
+      "Either trace config (preferred), or categories+options should be specified, but not both.", so the
+      `traceConfig.includedCategories` form and the `categories` string are mutually exclusive routes to
+      the same setting, not a setting and a refinement of it.
+    - **No `Sample` events, so no JS call stacks.** `disabled-by-default-devtools.timeline.stack` alone,
+      and `disabled-by-default-v8.cpu_profiler` with and without it, emitted no `Sample`, `CpuProfile`,
+      `ProfilerStart` or `v8Profile` events; `traceConfig.enableSampling: true` produced none either. The
+      sampling profiler is not reachable this way, which is why the function names in the dashboard come
+      from Long Animation Frames and the trace is there for the shape of the timeline instead.
+    - **`disabled-by-default-devtools.timeline` is not optional bulk.** Drop it and the trace stops
+      containing `TracingStartedInBrowser` and `RunTask`: the file is valid JSON, `dataLossOccurred` is
+      false, and DevTools opens on an empty timeline because it has no process tree to hang the tasks on.
+      Four of the six sets tried were like that, and only checking for those two event names in the
+      written file found it.
+
+    What did work and is easy to miss: `streamCompression: 'gzip'` is honoured on `Tracing.start` (5.5 MB
+    of JSON arrives as 357 KB, and `tracingComplete` echoes `streamCompression: "gzip"`), the chunks still
+    arrive `base64Encoded: true` so they must be decoded as base64 before the gzip magic is looked for,
+    and the stream has to be drained even when the file is unwanted - Chrome holds it open until it is
+    read, so a discarded trace is still read and counted, just not written.
 
 ---
 
 ## 10. Current state
 
-Chromium, one worker, 45 published products. Two functional runs and the last of five audit runs,
-all against this working tree:
+Chromium, one worker, 45 published products. Every run below was executed against this working tree.
+The production-build row is the most recent of them: it re-ran after the last edit to `vitals.ts` (a CLS
+mark's label, which moves no metric and no assertion), while the dev and audit rows are one step older.
 
 | Run | Result | Wall clock |
 | --- | --- | --- |
-| dev (`npm run test:browser`) | 27 passed, 3 skipped, 0 failed | 7.4 min |
-| production build (`npm run test:browser:preview`) | 27 passed, 3 skipped, 0 failed | 6.7 min |
-| audit (`npm run test:browser:audit`) | 6 passed, 0 failed | 3.4 min |
+| production build (`npm run test:browser:preview`) | 27 passed, 3 skipped, 0 failed | 6.9 min |
+| dev (`npm run test:browser`) | 26 passed, 1 failed, 3 skipped - then that test re-run green | 6.8 min + 14 s |
+| audit (`npm run test:browser:audit`) | 5 passed, 1 flaky, 0 failed | 4.3 min |
+
+Both imperfect lines are the shared API throttle rather than the app, and both are worth stating
+plainly. The dev run's tablet search test failed with *"the 'Fragrance' tile reached the API, which
+answered 429"* because it started inside the rolling minute the production run had just spent - the
+counter in `helpers/throttle.ts` is per process, so a run cannot see the spend of the run before it.
+Re-running that file 75 s later took 14.1 s and passed both tests. The audit run's tablet Lighthouse
+test breached its LCP ratchet on the first attempt and cleared it on the retry §7 describes, which is
+what `1 flaky` means: green at the end, with the breach recorded. Practical rule - when two runs go
+back to back, leave a minute between them.
 
 Nine passed and one skipped per profile on both functional targets. The skip is the Lighthouse
 test, which `lighthouseAudits()` holds off unless the audit config turns it on (§9 item 12: a green
@@ -720,6 +1164,13 @@ What that table does and does not mean:
   output), and it is what has to cross that simulated network before the first paint.
 - **The tablet CLS is the same defect §9 item 7 traced**, independently: Lighthouse's own
   `Layout shift culprits` insight fires on that one route and nowhere else, at exactly 0.196.
+- **Four routes is a sample of one, and `npm run survey:all -- --all` says how wide the sample is.**
+  The census over all 49 sitemap pages (§7) found that 0.196-class shift on 44 of 49 tablet rows in the
+  latest run (Lighthouse's own `Layout shift culprits` insight; lab CLS at exactly 0.196 on 22 of them)
+  rather than one, named the moving element as the site footer and the cause as content arriving with no
+  reserved height, and put mobile and tablet LCP over the
+  published line on 48-49 of 49 pages. Nothing in that contradicts the table above; it turns a spot check
+  into a distribution, which is what the table always claimed to be.
 - **Numbers move between runs; verdicts mostly do not.** Five full runs of this build gave mobile
   `/` LCP of 3994, 3357, 3427, 2923 and 2970 ms and tablet `/` of 4554, 3393, 3601, 3979 and 3917 -
   so read the LCP column as a band a few hundred ms wide, not as a figure to diff. Tablet product CLS
@@ -735,17 +1186,32 @@ What that table does and does not mean:
   before the first navigation and annotates each route as it finishes, so no future failure can
   discard the routes already measured (§9 item 9).
 
-Measured Web Vitals on the production build, range across the executed tests of each profile -
-unchanged from the last full functional run, since nothing in `src/` moved:
+Measured Web Vitals on the production build, range across the executed tests of each profile - the
+6.9-minute run above, so these are the numbers taken under the `interactionId` definition of an
+interaction (§9 item 14):
 
 | Profile | LCP | INP | FCP | TTFB | worst CLS |
 | --- | --- | --- | --- | --- | --- |
-| desktop 1920x1080 | 332-1000 ms | 64-160 ms | 88-772 ms | 5-10 ms | 0.067 (good) |
-| mobile 390x844 | 464-1616 ms | 48-104 ms | 80-732 ms | 5-11 ms | 0.066 (good) |
-| tablet 820x1180 | 292-1724 ms | 64-120 ms | 72-752 ms | 4-32 ms | **0.317 (poor)** |
+| desktop 1920x1080 | 444-1264 ms | 56-192 ms (none in 3 tests) | 108-1024 ms | 6-10 ms | 0.067 (good) |
+| mobile 390x844 | 668-1940 ms | 40-136 ms (none in 4 tests) | 72-800 ms | 5-17 ms | 0.066 (good) |
+| tablet 820x1180 | 384-1576 ms | 64-152 ms (none in 3 tests) | 96-824 ms | 5-7 ms | **0.196 (over 0.1)** |
 
-Everything is inside the published budgets except tablet CLS, which is §9 item 7: two of the
-executed tablet tests cross 0.25 on a cold product page, and four cross 0.1. Read the two tables
+"none" means the test recorded no qualifying interaction at all, so INP is `n/a` for it and §9 item 4's
+`durationThreshold` is the reason - those runs collected at 40 ms, and the collector now asks for 16, so a
+row that still records nothing states its floor instead of going quiet. That is more `n/a` cells than the
+old definition produced, deliberately: the entries behind them were `pointerover` and hover events with no
+`interactionId`, which are not interactions a shopper experienced. Where a test does have an INP, `interactions`
+in its JSON runs from 1 to 7, and `worstEvent` names the action behind the number - `keydown` on
+`input.min-w-0.flex-1 "Search products"`, delay 0 / processing 0 / presentation 151 ms, was the tablet
+search test of the run before this one.
+
+Everything is inside the published budgets except tablet CLS, which is §9 item 7: three tablet tests
+cross 0.1 in this run - `reads a listing…`, `client-side validation…` and `adding to the cart…`, all
+three carrying 0.1959 because they all end on a product page, and the per-document accumulation §8
+notes means the enquiry test inherits the shift rather than earning it. None crossed 0.25 this time;
+the run before it measured the same defect at **0.317**. That spread is the defect, not the instrument:
+whether the two 0.098-class halves land in one frame or two depends on which response arrives first
+(§9 item 7). Desktop and mobile stayed under 0.1 on every test in both runs. Read the two tables
 beside each other: this one is unthrottled and green, the lab one is throttled and every mobile-class
 route is over the published line, and both are true of the same build on the same machine.
 
@@ -764,7 +1230,13 @@ Open items, in order of what unblocks what:
 2. Decide whether to fix the tablet CLS (§9 item 7). It is a height reservation in one component,
    worth the difference between 0.317 and 0.20 on the worst number this suite can see, and it is also
    the only reason the product page's CLS ratchet has to sit at 0.2 instead of the published 0.1.
-   Left undone on purpose, and best done as its own change rather than inside test work.
+   The census names the component the four-route gate could only count: the moving element is
+   `footer.relative.mt-16` (the "Secure checkout / Encrypted payment" block) in 45 of 49 tablet
+   journeys, arriving as two shifts of 0.0983 and 0.0974 - which is exactly where 0.196 comes from,
+   identically, on every affected route. The same block is the top mover on 45 of 49 desktop journeys
+   too, at roughly half the distance, which is why the desktop column stays under 0.1 in both passes:
+   at 1920 px the footer's late height simply moves less. Left undone on purpose, and best done as its
+   own change rather than inside test work.
 3. If you want the unthrottled numbers to mean something beyond this machine, the gap is field data
    (§7's "What this gives up, and how to get it back"). Nothing in this suite closes it, and no
    further local tool will.

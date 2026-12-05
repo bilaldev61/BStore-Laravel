@@ -1,0 +1,19 @@
+# The storefront is the SPA; the panel lives on the API host and is not for crawlers.
+User-agent: *
+Disallow: /admin
+Disallow: /cart
+Disallow: /wishlist
+Disallow: /checkout
+Disallow: /account
+Disallow: /orders
+Disallow: /login
+Disallow: /register
+Disallow: /404
+
+# The URL list is generated, not committed, because every <loc> has to carry the domain this site
+# is actually served from. Set VITE_SITE_URL in the deployment environment, then run:
+#
+#     npm run sitemap
+#
+# and uncomment the line below with the real host so crawlers can find the file without being told.
+# Sitemap: https://your-store-domain.example/sitemap.xml

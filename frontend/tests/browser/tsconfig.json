@@ -19,6 +19,7 @@
     "./**/*.ts",
     "../../playwright.config.ts",
     "../../playwright.preview.config.ts",
-    "../../playwright.audit.config.ts"
+    "../../playwright.audit.config.ts",
+    "../../playwright.survey.config.ts"
   ]
 }

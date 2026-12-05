@@ -49,8 +49,26 @@ export type RouteAudit = {
   metrics: { lcp: number | null; cls: number | null; tbt: number | null; fcp: number | null; speedIndex: number | null }
   /** Performance audits that lost points and are not themselves a metric, biggest saving first,
    * with the saving in the units Lighthouse estimated. This is the part the metrics alone cannot
-   * say, and the reason the pass exists. */
-  findings: { id: string; title: string; saving: string; hasSaving: boolean }[]
+   * say, and the reason the pass exists.
+   *
+   * `ms`/`kb` are the machine-readable form of the same estimate (see `describeSaving`) so a
+   * caller can rank audits by what they are worth and total a fix across pages. `saving` stays
+   * the human string, because one figure cannot say "40 ms LCP, 120 KB" on its own. */
+  findings: { id: string; title: string; saving: string; hasSaving: boolean; ms: number; kb: number }[]
+  /**
+   * The failing accessibility / best-practice / SEO checks, named.
+   *
+   * These were always measured (`onlyCategories` below runs four categories) and always thrown away:
+   * the dashboard showed an `A11y 96` without ever saying which check lost the points, so a reader had
+   * to open each Lighthouse report to learn that 144 of 147 rows were the same contrast problem.
+   * A score is a verdict; this is the worklist behind it.
+   *
+   * `elements` carries up to three selectors Lighthouse blamed, because "color-contrast fails" is not
+   * something to schedule and "`form.card label.block span.mt-1` is 3.1:1" is. No ms/kb here: these
+   * audits have no time estimate, and inventing one to make a column line up is how fake numbers get
+   * into a report.
+   */
+  checks: { category: string; id: string; title: string; score: number; displayValue: string; elements: string[] }[]
   /** The conditions the numbers were measured under, read back out of the report. Printed so a
    * saved result cannot be mistaken for a localhost measurement. */
   emulation: string
@@ -80,9 +98,49 @@ const METRIC_AUDITS = {
 
 const METRIC_IDS: ReadonlySet<string> = new Set(Object.values(METRIC_AUDITS))
 
+/** The three categories whose failing audits become `checks`. Performance has `findings` instead. */
+const CHECK_CATEGORIES = ['accessibility', 'best-practices', 'seo'] as const
+
+/** Scored audits that cannot fail: nothing was checked, or the check is a human's job. */
+const UNJUDGED_MODES = ['manual', 'notApplicable', 'error', 'informative']
+
+function isFailing(audit: { score: number | null; scoreDisplayMode?: string } | undefined): boolean {
+  return !!audit && audit.score !== null && audit.score < 0.9 && !UNJUDGED_MODES.includes(audit.scoreDisplayMode ?? '')
+}
+
+/**
+ * The elements an audit blamed, if it named any.
+ *
+ * Lighthouse puts them in `details.items[]`, but which key holds the node differs by audit family:
+ * accessibility audits use `node.selector`, insights use `source.url` or a plain `url`. Reading them
+ * in that order costs nothing and keeps the column populated when v14 reshuffles the shapes.
+ */
+function blamedElements(audit: unknown): string[] {
+  const items = (audit as { details?: { items?: unknown[] } } | undefined)?.details?.items ?? []
+  const found: string[] = []
+  for (const raw of items) {
+    const item = raw as { node?: { selector?: string; path?: string }; selector?: string; source?: { url?: string }; url?: string }
+    const value = item?.node?.selector ?? item?.node?.path ?? item?.selector ?? item?.source?.url ?? item?.url
+    if (typeof value !== 'string' || !value || found.includes(value)) continue
+    found.push(value.length > 90 ? `${value.slice(0, 87)}...` : value)
+    if (found.length === 3) break
+  }
+  return found
+}
+
 function numeric(audit: { numericValue?: number } | undefined): number | null {
   return audit && typeof audit.numericValue === 'number' ? Math.round(audit.numericValue) : null
 }
+
+/**
+ * The largest single figure Lighthouse names, for ranking. Deliberately a maximum rather than a
+ * sum: several audits report the same reclaimable time twice (`metricSavings.LCP` and
+ * `details.overallSavingsMs` describe one fix), so adding them would invent milliseconds that do
+ * not exist. CLS savings are left out entirely - they are not time, and a total that mixed
+ * seconds with unitless shift area could not be quoted anywhere.
+ */
+const msOf = (...values: (number | undefined)[]): number => Math.round(Math.max(0, ...values.map((v) => v ?? 0)))
+const kbOf = (...values: (number | undefined)[]): number => Math.round(Math.max(0, ...values.map((v) => v ?? 0)) / 1024)
 
 /**
  * Turns one audit's savings into the sentence a reader needs, and says whether Lighthouse actually
@@ -94,12 +152,18 @@ function numeric(audit: { numericValue?: number } | undefined): number | null {
  * insights put the number, with no aggregate field at all. Reading them in that order is what keeps
  * this working across versions instead of pinning it to one.
  */
-function describeSaving(audit: Record<string, unknown>): { text: string; named: boolean } {
+function describeSaving(audit: Record<string, unknown>): { text: string; named: boolean; ms: number; kb: number } {
   const savings = audit.metricSavings as { lcp?: number; cls?: number; tbt?: number } | undefined
   const details = audit.details as
     | { overallSavingsMs?: number; overallSavingsBytes?: number; items?: { wastedMs?: number; wastedBytes?: number }[] }
     | undefined
   const parts: string[] = []
+
+  // Insights such as "Use efficient cache lifetimes" report per-resource waste and nothing else.
+  // Summing it is what turns their "Est savings of 838 KiB" prose into a number we can rank.
+  const items = details?.items ?? []
+  const itemMs = items.reduce((total, item) => total + (item.wastedMs ?? 0), 0)
+  const itemBytes = items.reduce((total, item) => total + (item.wastedBytes ?? 0), 0)
 
   if (savings?.lcp) parts.push(`${Math.round(savings.lcp)} ms LCP`)
   if (savings?.cls) parts.push(`${savings.cls.toFixed(3)} CLS`)
@@ -107,21 +171,18 @@ function describeSaving(audit: Record<string, unknown>): { text: string; named: 
   if (details?.overallSavingsMs) parts.push(`${Math.round(details.overallSavingsMs)} ms`)
   if (details?.overallSavingsBytes) parts.push(`${(details.overallSavingsBytes / 1024).toFixed(0)} KB`)
 
-  if (parts.length > 0) return { text: parts.join(', '), named: true }
+  if (parts.length > 0) {
+    return { text: parts.join(', '), named: true, ms: msOf(savings?.lcp, savings?.tbt, details?.overallSavingsMs, itemMs), kb: kbOf(details?.overallSavingsBytes, itemBytes) }
+  }
 
-  // Insights such as "Use efficient cache lifetimes" report per-resource waste and nothing else.
-  // Summing it is what turns their "Est savings of 838 KiB" prose into a number we can rank.
-  const items = details?.items ?? []
-  const wastedMs = items.reduce((total, item) => total + (item.wastedMs ?? 0), 0)
-  const wastedBytes = items.reduce((total, item) => total + (item.wastedBytes ?? 0), 0)
-  const summed = [wastedMs ? `${Math.round(wastedMs)} ms` : '', wastedBytes ? `${(wastedBytes / 1024).toFixed(0)} KB` : ''].filter(Boolean)
-  if (summed.length > 0) return { text: summed.join(', '), named: true }
+  const summed = [itemMs ? `${Math.round(itemMs)} ms` : '', itemBytes ? `${(itemBytes / 1024).toFixed(0)} KB` : ''].filter(Boolean)
+  if (summed.length > 0) return { text: summed.join(', '), named: true, ms: msOf(itemMs), kb: kbOf(itemBytes) }
 
   // Nothing reclaimable was named. Report the measured figure as context and let `formatAudit`
   // do the labelling - wording the fallback here as well would print it twice.
-  if (audit.displayValue) return { text: String(audit.displayValue), named: false }
+  if (audit.displayValue) return { text: String(audit.displayValue), named: false, ms: 0, kb: 0 }
   const value = audit.numericValue
-  return { text: typeof value === 'number' && value > 0 ? String(Math.round(value)) : '', named: false }
+  return { text: typeof value === 'number' && value > 0 ? String(Math.round(value)) : '', named: false, ms: 0, kb: 0 }
 }
 
 /**
@@ -187,7 +248,10 @@ export async function auditRoutes(opts: {
     const flags: LighthouseFlags = {
       port: chrome.port,
       output: ['json', 'html'],
-      onlyCategories: ['performance', 'accessibility', 'best-practices'],
+      // Four categories, not three: `npm run survey:all` reports an SEO column beside the other
+      // three. The gate in journeys/05-performance.spec.ts asserts on the performance metrics
+      // alone, so the extra category costs about a second per route and cannot change a verdict.
+      onlyCategories: ['performance', 'accessibility', 'best-practices', 'seo'],
       formFactor,
       // Our geometry, not Lighthouse's default, so the CSS breakpoints under audit are the ones
       // the device profiles claim to exercise.
@@ -236,11 +300,7 @@ export async function auditRoutes(opts: {
       const findings = perfRefs
         .filter((ref) => !METRIC_IDS.has(ref.id))
         .map((ref) => ({ id: ref.id, audit: lhr.audits[ref.id] }))
-        .filter(({ audit }) =>
-          !!audit &&
-          audit.score !== null &&
-          audit.score < 0.9 &&
-          !['manual', 'notApplicable', 'error', 'informative'].includes(audit.scoreDisplayMode))
+        .filter(({ audit }) => isFailing(audit))
         .map(({ id, audit }) => {
           const saving = describeSaving(audit as unknown as Record<string, unknown>)
           return {
@@ -248,11 +308,30 @@ export async function auditRoutes(opts: {
             title: String(audit!.title),
             saving: saving.text,
             hasSaving: saving.named,
+            ms: saving.ms,
+            kb: saving.kb,
           }
         })
         // A named saving is actionable; a measured number is only context. Keep the actionable
         // ones at the top, then the worst score.
         .sort((a, b) => Number(b.hasSaving) - Number(a.hasSaving))
+
+      // The same rule applied to the other three categories, which is where the points a reader
+      // cannot explain actually go: an `A11y 96` is a number, `color-contrast on 144 of 147 rows` is a
+      // task. Sorted worst first so a row that shows only its top checks still shows the real one.
+      const checks = CHECK_CATEGORIES.flatMap((category) =>
+        (lhr.categories[category]?.auditRefs ?? [])
+          .map((ref) => ({ id: ref.id, audit: lhr.audits[ref.id] }))
+          .filter(({ audit }) => isFailing(audit))
+          .map(({ id, audit }) => ({
+            category,
+            id,
+            title: String(audit!.title),
+            score: Number(audit!.score),
+            displayValue: audit!.displayValue ? String(audit!.displayValue) : '',
+            elements: blamedElements(audit),
+          })),
+      ).sort((a, b) => a.score - b.score || a.category.localeCompare(b.category))
 
       const file = path.join(outDir, `${profile.name}-${route.pathname.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'root'}.html`)
       // `output` above is an array, so v13 returns one entry per format in the same order:
@@ -276,6 +355,7 @@ export async function auditRoutes(opts: {
           speedIndex: numeric(lhr.audits[METRIC_AUDITS.speedIndex]),
         },
         findings,
+        checks,
         emulation,
         reportPath: file,
       }
@@ -319,10 +399,19 @@ export function formatAudit(audit: RouteAudit): string {
     `${audit.label} (${audit.url}) - perf ${audit.performanceScore === null ? '?' : Math.round(audit.performanceScore * 100)}/100, ` +
     `LCP ${m.lcp}ms, CLS ${m.cls}, TBT ${m.tbt}ms, FCP ${m.fcp}ms, SI ${m.speedIndex}ms`
   const scores = audit.otherScores.map((s) => `${s.label} ${s.score === null ? '?' : Math.round(s.score * 100)}`).join(', ')
+  // The three categories score but do not price, so the score alone tells a reader nothing to do.
+  // Four names is the most an annotation should carry; the report below it has the full list.
+  const checks = audit.checks ?? []
+  const failed = checks.length
+    ? `\n  failed checks: ${checks
+        .slice(0, 4)
+        .map((c) => `${c.id} [${c.category}${c.displayValue ? `: ${c.displayValue}` : ''}]`)
+        .join(' | ') + (checks.length > 4 ? ` | +${checks.length - 4} more in the report` : '')}`
+    : '\n  failed checks: none - every accessibility, best-practice and SEO audit scored 0.9 or above'
   // An empty list is a finding in itself, so it is worded as one rather than as "all good": it
   // means Lighthouse deducted points without naming anything to change.
   if (audit.findings.length === 0) {
-    return `${head}\n  conditions: ${audit.emulation}\n  other categories: ${scores || 'n/a'}\n  lost points: nothing beyond the metrics - Lighthouse named no fix for this route\n  report: ${audit.reportPath}`
+    return `${head}\n  conditions: ${audit.emulation}\n  other categories: ${scores || 'n/a'}${failed}\n  lost points: nothing beyond the metrics - Lighthouse named no fix for this route\n  report: ${audit.reportPath}`
   }
   // Six, because the annotation is a summary and the HTML report below it is the full list.
   const shown = audit.findings.slice(0, 6)
@@ -331,5 +420,5 @@ export function formatAudit(audit: RouteAudit): string {
     shown.map(describeFinding).join(' | ') +
     (rest > 0 ? ` | +${rest} more in the report` : '')
 
-  return `${head}\n  conditions: ${audit.emulation}\n  other categories: ${scores || 'n/a'}\n  lost points: ${findings}\n  report: ${audit.reportPath}`
+  return `${head}\n  conditions: ${audit.emulation}\n  other categories: ${scores || 'n/a'}${failed}\n  lost points: ${findings}\n  report: ${audit.reportPath}`
 }
