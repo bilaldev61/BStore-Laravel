@@ -11,8 +11,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "sitemap": "node scripts/build-sitemap.mjs",
-    "survey:all": "node scripts/survey.mjs",
-    "survey:baseline": "node scripts/survey-baseline.mjs",
+    "survey:all": "sitesweep",
+    "survey:baseline": "sitesweep baseline",
     "test": "node --test tests/*.test.mjs",
     "preview": "vite preview",
     "test:browser": "playwright test",
@@ -23,7 +23,8 @@
     "test:browser:audit": "playwright test --config=playwright.audit.config.ts journeys/05-performance.spec.ts",
     "test:browser:types": "tsc -p tests/browser/tsconfig.json",
     "test:browser:report": "playwright show-report",
-    "test:browser:install": "playwright install chromium"
+    "test:browser:install": "playwright install chromium",
+    "survey:dashboard": "sitesweep dashboard"
   },
   "engines": {
     "node": ">=22.8"
@@ -52,7 +53,7 @@
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
     "lighthouse": "^13.6.0",
-    "puppeteer-core": "^25.19.0",
+    "sitesweep": "file:../../sitesweep",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
     "vite": "^7.2.4"
