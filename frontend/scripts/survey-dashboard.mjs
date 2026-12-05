@@ -1,7 +1,7 @@
 /**
  * Renders the survey dashboard: one HTML file, one row per page per device.
  *
- * It reads what `tests/browser/survey/pages.spec.ts` left in `survey-results/` and joins the
+ * It reads what `tests/browser/survey/run.ts` left in `survey-results/` and joins the
  * two instruments on (device, pathname). Nothing is fetched, nothing is installed, nothing is
  * uploaded: the file opens straight off the disk, and the only network access it makes is to the
  * Lighthouse HTML report linked from each row - which is also on the disk.

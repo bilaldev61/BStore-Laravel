@@ -1,3 +1,4 @@
+import { chromium } from '@playwright/test'
 import { test, expect } from '../fixture'
 import path from 'node:path'
 import { ROUTES } from '../fixtures/urls'
@@ -159,6 +160,8 @@ test.describe('Lighthouse audit', () => {
       baseUrl: journey.baseUrl,
       routes,
       outDir: path.resolve('test-results', 'lighthouse'),
+      // Playwright's own Chromium, so the version the gate audits is the version its journeys run in.
+      chromePath: chromium.executablePath(),
       // Written as each route finishes rather than after all four: a route that throws would
       // otherwise take the numbers of the routes before it out of the report with it.
       onAudit: (audit) => testInfo.annotations.push({ type: `lighthouse - ${audit.label}`, description: formatAudit(audit) }),

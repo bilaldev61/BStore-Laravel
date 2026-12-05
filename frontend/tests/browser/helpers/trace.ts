@@ -1,7 +1,17 @@
 import { gunzipSync } from 'node:zlib'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { CDPSession, Page } from '@playwright/test'
+/**
+ * The slice of a DevTools-protocol session this file uses. Playwright's `CDPSession` and puppeteer's both
+ * fit it, so the trace works whichever driver opened the page: the survey runs on puppeteer-core, the
+ * journeys on Playwright. Method syntax on purpose - it lets the drivers' stricter, generic signatures
+ * satisfy these loose ones.
+ */
+export type CdpSessionLike = {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>
+  once(event: string, handler: (event: { stream?: string; dataLossOccurred: boolean }) => void): unknown
+  detach(): Promise<unknown>
+}
 
 /**
  * A Chrome performance trace of a journey, saved to a file DevTools can open.
@@ -12,8 +22,8 @@ import type { CDPSession, Page } from '@playwright/test'
  * evaluation, event handlers, style, layout, paint. That is the only view that answers "what was the
  * browser doing during those 400 ms".
  *
- * There is no Playwright API for it, so this is the DevTools protocol: Playwright exposes it for
- * Chromium through `context.newCDPSession(page)`, Chrome's `Tracing` domain streams the recording
+ * There is no driver API for it, so this is the DevTools protocol: the caller opens a session (puppeteer's
+ * `page.createCDPSession()`, Playwright's `context.newCDPSession(page)`), Chrome's `Tracing` domain streams the recording
  * back as a file handle, and the `IO` domain reads that handle in chunks. No extra dependency,
  * nothing installed, nothing uploaded.
  *
@@ -93,13 +103,13 @@ export type ChromeTrace = {
 }
 
 /**
- * Starts tracing. Returns null when the browser has no CDP (Firefox, WebKit), so a caller can run
+ * Starts tracing. Returns null when no CDP session can be opened (Firefox, WebKit), so a caller can run
  * the same journey either way.
  */
-export async function startChromeTrace(page: Page): Promise<ChromeTrace | null> {
-  let cdp: CDPSession
+export async function startChromeTrace(openSession: () => Promise<CdpSessionLike>): Promise<ChromeTrace | null> {
+  let cdp: CdpSessionLike
   try {
-    cdp = await page.context().newCDPSession(page)
+    cdp = await openSession()
   } catch {
     return null
   }
@@ -152,7 +162,7 @@ export async function startChromeTrace(page: Page): Promise<ChromeTrace | null> 
         const chunks: Buffer[] = []
         let wire = 0
         for (;;) {
-          const read = await cdp.send('IO.read', { handle, size: READ_BYTES })
+          const read = (await cdp.send('IO.read', { handle, size: READ_BYTES })) as { data: string; base64Encoded?: boolean; eof: boolean }
           const body = Buffer.from(read.data, read.base64Encoded ? 'base64' : 'utf8')
           chunks.push(body)
           wire += body.length

@@ -7,7 +7,7 @@
  *   2. pins the run that is currently on disk into the `output.baseline/` folder if no baseline is
  *      pinned yet, since step 3 is what would otherwise destroy the "before" half of the comparison;
  *   3. clears `output.results/` so nothing from a previous run can be mistaken for this one;
- *   4. runs the Playwright survey spec for the requested devices, one page at a time, against whatever
+ *   4. runs the survey (tests/browser/survey/run.ts, puppeteer-core on the installed Chrome) for the requested devices, one page at a time, against whatever
  *      `site.origin` names - or a freshly built production preview when it is null;
  *   5. renders `dashboard.html` and `survey-results.json` from whatever was collected, compares them to
  *      the pinned baseline, and prints the same summary to the terminal. The JSON is
@@ -133,8 +133,7 @@ const plan = {
       ? 'none pinned yet - the run on disk is snapshotted into the baseline folder first'
       : 'none, and nothing on disk to pin - the dashboard skips the comparison section',
   webServer: EXTERNAL ? 'none - site.origin is served by something else' : `${survey.site.serve.preview} (always a fresh build, never a reused server)`,
-  config: 'playwright.survey.config.ts',
-  spec: 'tests/browser/survey/pages.spec.ts',
+  runner: 'tests/browser/survey/run.ts (puppeteer-core + the installed Chrome, no browser download)',
   out: path.relative(FRONTEND, ROOT),
   // One trace per journey is recorded, and only a breached journey keeps its file: about 5.5 MB of JSON
   // each. `${prefix}_SURVEY_TRACE=0` turns the recording off (that is how its cost gets measured) and
@@ -174,19 +173,19 @@ rmSync(ROOT, { recursive: true, force: true })
 for (const dir of ['data/vitals', 'data/audit', 'shots', 'reports', 'traces']) mkdirSync(path.join(ROOT, dir), { recursive: true })
 
 const started = Date.now()
-const cli = path.join(FRONTEND, 'node_modules', '@playwright', 'test', 'cli.js')
-if (!existsSync(cli)) fail('Playwright is not installed here - run `npm install` in frontend/ first.')
+if (!existsSync(path.join(FRONTEND, 'node_modules', 'puppeteer-core'))) fail('puppeteer-core is not installed here - run `npm install` in frontend/ first.')
 
 const run = spawnSync(
   process.execPath,
-  [cli, 'test', '--config=playwright.survey.config.ts', ...devices.map((device) => `--project=${device}-chromium`)],
+  // Node runs the TypeScript directly (type stripping); the hook only adds the `.ts` the helpers' imports leave off.
+  ['--import', './scripts/ts-hooks.mjs', 'tests/browser/survey/run.ts'],
   {
     cwd: FRONTEND,
     stdio: 'inherit',
     // `budgets.workers` is already the default (helpers/settings.ts: 1 for this site, because
     // `php artisan serve` handles one request at a time); setting it here makes the run unambiguous
     // even in a shell that exports the worker switch.
-    env: { ...process.env, [envKey('WORKERS')]: String(survey.budgets.workers), ...(limit ? { [envKey('SURVEY_LIMIT')]: String(limit) } : {}) },
+    env: { ...process.env, [envKey('SURVEY_DEVICES')]: devices.join(','), [envKey('WORKERS')]: String(survey.budgets.workers), ...(limit ? { [envKey('SURVEY_LIMIT')]: String(limit) } : {}) },
   },
 )
 const durationMs = Date.now() - started
@@ -209,7 +208,7 @@ const built = buildDashboard({
 const minutes = (durationMs / 60000).toFixed(1)
 const { summary } = built.payload
 
-console.log(`\nsurvey: ${summary.rows} rows over ${summary.pages} pages on ${devices.join(' + ')} in ${minutes} min (playwright exit ${run.status})`)
+console.log(`\nsurvey: ${summary.rows} rows over ${summary.pages} pages on ${devices.join(' + ')} in ${minutes} min (runner exit ${run.status})`)
 console.log(`  averages by device:`)
 for (const entry of summary.byDevice) {
   console.log(

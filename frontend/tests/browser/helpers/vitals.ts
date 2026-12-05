@@ -669,14 +669,27 @@ function attributeInp(snapshot: VitalsSnapshot): VitalsSnapshot {
   return snapshot
 }
 
+/**
+ * The page-side half of `readVitals`: runs inside the document and copies the collector's object out.
+ *
+ * Exported so a driver other than Playwright (the survey runs on puppeteer-core) reads exactly the same
+ * object - `page.evaluate(readCollector, COLLECTOR.globalName)` - and then calls `finishVitals`.
+ * It must not close over anything in this module: the driver serialises its source into the page.
+ */
+export function readCollector(name: string): VitalsSnapshot | null {
+  const store = window as unknown as Record<string, VitalsSnapshot | undefined>
+  return store[name] ? { ...store[name] } : null
+}
+
+/** The Node-side half: adds the INP blame to a snapshot read out of the page. */
+export function finishVitals(snapshot: VitalsSnapshot | null): VitalsSnapshot | null {
+  return snapshot ? attributeInp(snapshot) : null
+}
+
 export async function readVitals(page: Page): Promise<VitalsSnapshot | null> {
   try {
     // `evaluate` hands back a structured clone, so writing the blame onto it cannot reach the page.
-    const snapshot = await page.evaluate((name) => {
-      const store = window as unknown as Record<string, VitalsSnapshot | undefined>
-      return store[name] ? { ...store[name] } : null
-    }, COLLECTOR.globalName)
-    return snapshot ? attributeInp(snapshot) : null
+    return finishVitals(await page.evaluate(readCollector, COLLECTOR.globalName))
   } catch {
     // The tab may already be gone after a failed step; the absence of numbers is not a failure.
     return null

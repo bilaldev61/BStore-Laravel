@@ -1,13 +1,12 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { chromium } from '@playwright/test'
 import { launch } from 'chrome-launcher'
 import lighthouse, { desktopConfig } from 'lighthouse'
 import type { DeviceProfile } from '../devices/profiles'
 import survey from '../../../survey.config.mjs'
 
 /**
- * Lighthouse as a library, driven by Playwright's own Chromium.
+ * Lighthouse as a library, driven by whichever Chrome the caller names (`chromePath`).
  *
  * Why this exists next to the Web Vitals collector in helpers/vitals.ts: the collector answers
  * "what did this journey experience", and it can only ever report the machine it runs on -
@@ -252,19 +251,21 @@ export async function auditRoutes(opts: {
   baseUrl: string
   routes: AuditTarget[]
   outDir: string
+  /**
+   * The browser binary to launch. The survey passes the installed Chrome (helpers/chrome.ts), so it needs
+   * no browser download; the gate in journeys/05-performance.spec.ts passes Playwright's Chromium, so the
+   * version it audits stays the version its journeys run in.
+   */
+  chromePath: string
   onAudit?: (audit: RouteAudit) => void
 }): Promise<RouteAudit[]> {
-  const { profile, baseUrl, routes, outDir, onAudit } = opts
+  const { profile, baseUrl, routes, outDir, onAudit, chromePath } = opts
   const formFactor = formFactorFor(profile)
   const { width, height } = profile.use.viewport
   const deviceScaleFactor = profile.use.deviceScaleFactor ?? 1
 
   await mkdir(outDir, { recursive: true })
 
-  // Playwright's Chromium is a Chrome for Testing build, so it is a real browser Lighthouse can
-  // drive. Requiring it by path is what keeps this a single-install repo: no second Chrome, and
-  // the version Lighthouse audits is the version the journeys run in.
-  const chromePath = chromium.executablePath()
   const chrome = await launch({ chromePath, chromeFlags: ['--headless', '--disable-gpu'] })
 
   try {
