@@ -281,6 +281,29 @@ Writes and enquiry submissions are refused on a remote host **even when explicit
 so a run cannot add rows to a database someone else is measuring. The gate is
 `checkSafetyGuards()` in `global-setup.ts`, which aborts the whole run before a browser opens.
 
+### `survey.config.mjs` - which site this is
+
+Every variable above says *how* to measure. None of them says *what* is being measured. That is
+`frontend/survey.config.mjs`, and it is the only file in the tool that knows: the origin, the ports,
+the serve commands, where the page list comes from, how a pathname is classified, the one click INP
+is taken from, the readiness selectors, the viewports, the rate limit the suite paces against, the
+noise floors, the output directories, the `BSTORE_` env prefix and the words printed on the dashboard.
+No file under `tests/browser/` or `scripts/` names a port, a product path, a selector or the word
+BStore a second time.
+
+It is `.mjs` rather than `.json` because a number nobody can justify is a number nobody will trust,
+and the justification is a comment. It is one file rather than a folder because the seam is the point:
+one file to read, one file to edit, and a whole site switch fits in a diff. Every key has at least
+one real consumer - a field nobody reads is a field that was deleted.
+
+To measure a site that is already being served (staging, a local WordPress), set `site.origin` and
+the tool stops building and stops starting a web server; `pages.probe = null` and
+`budgets.rateLimitPerMinute = 0` drop the catalog assumption and the pacing assumption; and
+`journey.ready.gridSelector = null` makes the product-grid wait fall back to a bounded
+`networkidle`. The header of the config file carries a worked example of exactly that edit, plus the
+list of what it does *not* buy you - chiefly that `noise` is this machine's spread on this site and
+has to be re-measured before it can be quoted about another one.
+
 ---
 
 ## 7. The Lighthouse pass

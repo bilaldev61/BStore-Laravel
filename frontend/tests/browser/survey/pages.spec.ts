@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
+import survey from '../../../survey.config.mjs'
 import { test, expect } from '../fixture'
 import { auditRoutes, formatAudit, type AuditTarget, type RouteAudit } from '../helpers/audit'
 import { gotoReady, gotoShell, scrollThrough } from '../helpers/nav'
@@ -11,7 +12,7 @@ import { lighthouseAudits, surveyTraces } from '../helpers/settings'
 import { formatTraceSize, startChromeTrace } from '../helpers/trace'
 
 /**
- * The full-site survey: every page in the sitemap, one at a time, both instruments, one dashboard.
+ * The full-site survey: every page on the list, one at a time, both instruments, one dashboard.
  *
  * `npm run survey:all` runs this file and nothing else. It is deliberately separate from
  * journeys/05-performance.spec.ts, which is the gate: four routes, hard budgets, a ratchet that
@@ -22,13 +23,14 @@ import { formatTraceSize, startChromeTrace } from '../helpers/trace'
  * rendered, a Chrome that could not audit, a screenshot that was not taken. Judgement belongs to
  * the dashboard, which colours each number against Google's published targets.
  *
- * Both phases write to `survey-results/` at the frontend root (git-ignored):
+ * Both phases write to the run directory named by `output.results` in survey.config.mjs, at the
+ * frontend root (git-ignored):
  *   data/vitals/<device>__<page>.json   one row per page per device, from the journey below
  *   data/audit/<device>__<page>.json    one row per page per device, from Lighthouse
  *   reports/<device>-<page>.html        Lighthouse's own report, linked from the dashboard
  *   shots/<device>__<page>.jpg          the thumbnail
  *   traces/<device>__<page>.json        a Chrome performance trace, only where the journey breached
- * `scripts/survey.mjs` joins them into `survey-results/dashboard.html` and `survey-results.json`.
+ * `scripts/survey.mjs` joins them into `dashboard.html` and `survey-results.json` beside them.
  *
  * Lighthouse stays the load diagnosis: it throttles the network and the CPU, which a journey on this
  * machine cannot. The journey and its trace answer the question Lighthouse does not - what happened
@@ -41,7 +43,7 @@ const FRONTEND = path.resolve(import.meta.dirname, '..', '..', '..')
 // wipes its output directory at the start of *every* run, so a journey test launched after a
 // forty-minute survey would delete the survey it is not about. The census outlives the next test
 // only if it is written somewhere the next test does not own.
-const SURVEY_DIR = path.join(FRONTEND, 'survey-results')
+const SURVEY_DIR = path.join(FRONTEND, String(survey.output.results))
 const VITALS_DIR = path.join(SURVEY_DIR, 'data', 'vitals')
 const AUDIT_DIR = path.join(SURVEY_DIR, 'data', 'audit')
 const SHOT_DIR = path.join(SURVEY_DIR, 'shots')
@@ -55,8 +57,9 @@ const PAGES = surveyPages()
 // on its own still has somewhere to write. `mkdir -p` semantics: existing rows survive.
 for (const dir of [VITALS_DIR, AUDIT_DIR, SHOT_DIR, TRACE_DIR]) mkdirSync(dir, { recursive: true })
 
-/** How much of the page a thumbnail shows. The top of a storefront page is its identity. */
-const THUMB_HEIGHT = 320
+/** How much of the page a thumbnail shows, and how hard it is compressed. */
+const THUMB_HEIGHT = Number(survey.journey.thumb.height)
+const THUMB_QUALITY = Number(survey.journey.thumb.quality)
 
 /**
  * A trace is recorded for every journey and kept only where the journey was bad: Google's "good"
@@ -65,11 +68,22 @@ const THUMB_HEIGHT = 320
  * journey trace is about 5.5 MB of JSON (roughly 0.4 MB over the wire, since Chrome gzip's the stream),
  * so a census that kept all 147 would spend most of its disk on files nobody asked for.
  *
- * `BSTORE_SURVEY_TRACE=all` keeps every one anyway, and `=0` does not record them at all.
+ * `${prefix}_SURVEY_TRACE=all` keeps every one anyway, and `=0` does not record them at all.
  */
-const TRACE_INP_MS = 200
-const TRACE_CLS = 0.1
+const TRACE_INP_MS = Number(survey.trace.inpMs)
+const TRACE_CLS = Number(survey.trace.cls)
 const TRACE_MODE = surveyTraces()
+
+/** The page types that carry the catalog grid, and so can be waited on for cards. */
+const GRID_TYPES = new Set(survey.journey.ready.gridTypes as string[])
+const READY_TIMEOUT_MS = Number(survey.journey.ready.idleTimeoutMs)
+const SETTLE_MS = Number(survey.journey.settleMs)
+const TOP_SETTLE_MS = Number(survey.journey.topSettleMs)
+const SCROLL_STEPS = Number(survey.journey.scrollSteps)
+const CLS_GOOD_CEILING = Number(survey.thresholds.cls[0])
+/** The one interaction INP is measured from, and what the report calls it. */
+const CLICK = survey.journey.click
+const VITALS_GLOBAL = String(survey.collector.globalName)
 
 /** Same sanitising audit.ts uses for report names, so a page maps to one obvious stem. */
 const stemOf = (pathname: string) => pathname.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'root'
@@ -83,18 +97,18 @@ const write = (file: string, payload: unknown) => writeFileSync(file, JSON.strin
  * the click misses the shift the click caused - which is precisely the class of regression a
  * post-scroll CLS number exists to catch.
  */
-async function settle(page: Page, ms = 500): Promise<void> {
+async function settle(page: Page, ms = SETTLE_MS): Promise<void> {
   await page.waitForTimeout(ms)
 }
 
 async function waitForIdle(page: Page): Promise<string | null> {
   try {
-    await page.waitForLoadState('networkidle', { timeout: 20_000 })
+    await page.waitForLoadState('networkidle', { timeout: READY_TIMEOUT_MS })
     return null
   } catch {
     // A page that keeps a socket or an animation open is still a page worth measuring; the note
     // keeps the row honest about what "ready" meant for it.
-    return 'never went idle within 20s - late requests may not be in these numbers'
+    return `never went idle within ${Math.round(READY_TIMEOUT_MS / 1000)}s - late requests may not be in these numbers`
   }
 }
 
@@ -125,7 +139,7 @@ type VitalsRow = {
   measuredAt: string
 }
 
-test.describe('Survey phase 1 - the vitals journey on every sitemap page', () => {
+test.describe('Survey phase 1 - the vitals journey on every surveyed page', () => {
   for (const item of PAGES) {
     test(`vitals ${item.pathname}`, async ({ page, journey }, testInfo) => {
       const url = `${journey.baseUrl}${item.pathname}`
@@ -137,10 +151,10 @@ test.describe('Survey phase 1 - the vitals journey on every sitemap page', () =>
       // the CDP session dies with the context, so nothing leaks into the next page.
       const trace = TRACE_MODE === 'off' ? null : await startChromeTrace(page)
 
-      // The catalog and the home page are the only pages that carry `#products`, so they are the
-      // only ones gotoReady can wait on. Every other page gets the shell plus a network settle:
-      // waiting for cards that never exist would burn 30 seconds and then throw.
-      if (item.type === 'home' || item.type === 'catalog') {
+      // Only the page types that carry the catalog grid can be waited on for cards. Every other page
+      // gets the shell plus a network settle: waiting for cards that never exist would burn 30 seconds
+      // and then throw.
+      if (GRID_TYPES.has(item.type)) {
         await gotoReady(page, item.pathname)
       } else {
         await gotoShell(page, item.pathname)
@@ -148,20 +162,22 @@ test.describe('Survey phase 1 - the vitals journey on every sitemap page', () =>
         if (idle) notes.push(idle)
       }
 
-      await scrollThrough(page, 4)
+      await scrollThrough(page, SCROLL_STEPS)
 
-      // One generic click, for INP. The theme toggle repaints the shell and writes localStorage and
-      // nothing else, so it cannot leave the app in a state the next page inherits. It is not a
-      // shopper's click, and the dashboard says so on every row.
-      const toggle = page.getByRole('button', { name: /Switch to (dark|light) mode/ }).first()
-      await expect(toggle, `${url} has no theme toggle - the header did not render`).toBeVisible()
-      await toggle.click()
+      // One generic click, for INP. On this site it is the theme toggle: it repaints the shell and
+      // writes localStorage and nothing else, so it cannot leave the app in a state the next page
+      // inherits. It is not a shopper's click, and the dashboard says so on every row.
+      const target = page
+        .getByRole(CLICK.role as Parameters<Page['getByRole']>[0], { name: new RegExp(String(CLICK.namePattern), String(CLICK.flags)) })
+        .first()
+      await expect(target, `${url} has no ${survey.brand.click} - the page did not render its controls`).toBeVisible()
+      await target.click()
       await settle(page)
 
       const vitals = await readVitals(page)
-      expect(vitals, `the collector never installed on ${url} - window.__bstoreVitals is missing`).not.toBeNull()
+      expect(vitals, `the collector never installed on ${url} - window.${VITALS_GLOBAL} is missing`).not.toBeNull()
 
-      // A row measured on the limiter notice is not a row about the storefront. The suite paces
+      // A row measured on the limiter notice is not a row about the site. The suite paces
       // itself (helpers/throttle.ts), so this firing means the pacing lost.
       const throttled = await isRateLimited(page)
       expect(throttled, `${url} was served the API rate-limit page, so its vitals describe an error card`).toBe(false)
@@ -176,14 +192,14 @@ test.describe('Survey phase 1 - the vitals journey on every sitemap page', () =>
       // Back to the top for the thumbnail: a mid-page crop of a product grid says nothing about the
       // page. The scroll is not animated away because a screenshot taken during one captures motion.
       await page.evaluate(() => window.scrollTo(0, 0))
-      await settle(page, 300)
+      await settle(page, TOP_SETTLE_MS)
 
       const { width, height } = journey.profile.use.viewport
       const thumb = `shots/${journey.profile.name}__${stem}.jpg`
       await page.screenshot({
         path: path.join(SHOT_DIR, path.basename(thumb)),
         type: 'jpeg',
-        quality: 45,
+        quality: THUMB_QUALITY,
         // `css` so a 3x phone profile does not write a 1170 px wide JPEG into the dashboard.
         scale: 'css',
         clip: { x: 0, y: 0, width, height: Math.min(height, THUMB_HEIGHT) },
@@ -226,7 +242,7 @@ test.describe('Survey phase 1 - the vitals journey on every sitemap page', () =>
 
       write(path.join(VITALS_DIR, `${row.device}__${stem}.json`), row)
       testInfo.annotations.push({ type: `vitals ${item.pathname} (${row.device})`, description: formatVitals(row.vitals) })
-      if (row.moved && row.vitals.cls > 0.1) {
+      if (row.moved && row.vitals.cls > CLS_GOOD_CEILING) {
         testInfo.annotations.push({
           type: 'cls-source',
           description: row.vitals.clsShifts.map((s) => `${s.moved} (${s.value}): ${s.why}`).join(' | '),
@@ -248,7 +264,7 @@ test.describe('Survey phase 1 - the vitals journey on every sitemap page', () =>
 
 type AuditRow = RouteAudit & { device: string; type: PageType; pathname: string }
 
-test.describe('Survey phase 2 - Lighthouse on every sitemap page', () => {
+test.describe('Survey phase 2 - Lighthouse on every surveyed page', () => {
   test('all pages get a report with the four categories', async ({ journey }, testInfo) => {
     test.skip(!lighthouseAudits(), 'the survey config turns the Lighthouse pass on; nothing else should run it here')
 
@@ -264,7 +280,7 @@ test.describe('Survey phase 2 - Lighthouse on every sitemap page', () => {
     // finish must not take the forty-seven numbers before it out of the run.
     const persist = (audit: RouteAudit) => {
       const match = PAGES.find((page) => page.pathname === audit.key)
-      const row: AuditRow = { ...audit, device: journey.profile.name, type: match?.type ?? 'static', pathname: audit.key }
+      const row: AuditRow = { ...audit, device: journey.profile.name, type: match?.type ?? String(survey.pages.fallbackType), pathname: audit.key }
       rows.push(row)
       write(path.join(AUDIT_DIR, `${row.device}__${stemOf(audit.key)}.json`), row)
       testInfo.annotations.push({ type: `lighthouse ${audit.key}`, description: formatAudit(audit) })

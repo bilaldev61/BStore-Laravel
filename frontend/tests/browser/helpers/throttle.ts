@@ -1,22 +1,27 @@
 import type { Page } from '@playwright/test'
+import survey from '../../../survey.config.mjs'
+import { envValue } from './settings'
 
 /**
- * The backend throttles every /api/v1 route at 60 requests per minute per client IP
- * (bootstrap/app.php calls `throttleApi()`, and the 'api' limiter in AppServiceProvider sets
- * `Limit::perMinute(60)`), keyed by IP - so all browser contexts in a run share one budget.
- * A storefront page costs five of those requests before you touch it: site, categories,
- * banners, products and the recommendations below the fold.
+ * Pacing against whatever the site's own request limit is.
  *
- * These journeys are meant to look like a shopper, not like a load test, so the suite does
- * not try to outrun the limiter. It recognises the response, waits one window, and says so
- * in the report. `workers` stays at 1 for the same reason.
+ * The number, the window it applies to, the path that identifies an API response and the words a
+ * throttled page renders all come from `budgets` in survey.config.mjs, because they are facts about the
+ * site rather than about the tool. For BStore: the backend throttles every /api/v1 route at 60 requests
+ * per minute per client IP (bootstrap/app.php calls `throttleApi()`, and the 'api' limiter in
+ * AppServiceProvider sets `Limit::perMinute(60)`), keyed by IP - so all browser contexts in a run share
+ * one budget, and a storefront page costs five of those requests before you touch it.
+ *
+ * These journeys are meant to look like a shopper, not like a load test, so the suite does not try to
+ * outrun the limiter. It recognises the response, waits one window, and says so in the report. A host
+ * that does not throttle sets `rateLimitPerMinute: 0` and every wait in here becomes a no-op.
  */
 
 /** One full limiter window, plus a second for the clock to roll over. */
-export const RATE_LIMIT_WINDOW_MS = 61_000
+export const RATE_LIMIT_WINDOW_MS = survey.budgets.windowMs + 1_000
 
-/** The copy Laravel's ThrottleRequests returns, rendered verbatim by the storefront. */
-export const RATE_LIMIT_TEXT = /too many attempts/i
+/** The copy a throttled response renders, matched in the page. Null when the host does not throttle. */
+const THROTTLE_TEXT = survey.budgets.throttleText ? new RegExp(survey.budgets.throttleText, 'i') : null
 
 /** Counted per worker process; the fixture attributes them to the test that saw them. */
 export const throttle = { recoveries: 0 }
@@ -24,23 +29,31 @@ export const throttle = { recoveries: 0 }
 /**
  * Requests the backend allows per window, and the window itself.
  *
- * BSTORE_API_BUDGET exists so that raising Limit::perMinute() in AppServiceProvider is a
- * one-line change on each side instead of two: unset, the suite paces against the shipped 60.
+ * `${prefix}_API_BUDGET` exists so that raising Limit::perMinute() in AppServiceProvider is a
+ * one-line change on each side instead of two: unset, the suite paces against the configured 60.
  */
-const WINDOW_MS = 60_000
+const WINDOW_MS = survey.budgets.windowMs
 
-function limitPerMinute(): number {
-  const raw = (process.env.BSTORE_API_BUDGET ?? '').trim()
+export function limitPerMinute(): number {
+  const raw = envValue('API_BUDGET')
   const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 60
+  if (raw && Number.isInteger(parsed) && parsed > 0) return parsed
+  return survey.budgets.rateLimitPerMinute
 }
 
 /**
- * What one worker spends per window: the limit, held back a quarter for the requests a
- * navigation makes before any assertion runs, divided by the number of workers sharing the IP.
+ * What one worker spends per window: the limit, held back by `budgets.headroomFactor` for the requests
+ * a navigation makes before any assertion runs, divided by the number of workers sharing the IP.
+ *
+ * A limit of 0 means the host does not throttle, so the budget is unlimited and nothing ever waits.
  */
 export function apiBudget(workers = 1): number {
-  return Math.max(5, Math.floor((limitPerMinute() * 0.75) / Math.max(1, workers)))
+  const limit = limitPerMinute()
+  if (limit <= 0) return Number.POSITIVE_INFINITY
+  return Math.max(
+    survey.budgets.minPerWorker,
+    Math.floor((limit * survey.budgets.headroomFactor) / Math.max(1, workers)),
+  )
 }
 
 /** Timestamps of the API responses this worker has seen, oldest first. */
@@ -50,11 +63,11 @@ const stamps: number[] = []
  * What a single journey costs, learned from the journeys themselves.
  *
  * A first paint asks for site, categories, banners, products and recommendations; a search
- * adds the autocomplete calls. The default covers that without measuring, and once a worker
- * has seen a more expensive test it reserves for that one instead - which is what keeps a
+ * adds the autocomplete calls. The configured default covers that without measuring, and once a
+ * worker has seen a more expensive test it reserves for that one instead - which is what keeps a
  * test's own spend from overflowing the window it is about to enter.
  */
-const TYPICAL_SPEND = 14
+const TYPICAL_SPEND = survey.budgets.typicalSpend
 let observedSpend = 0
 
 export function recordApiCalls(count: number): void {
@@ -80,6 +93,7 @@ function spentInWindow(): number {
  * well-behaved run overflow the window on its last few tests.
  */
 export async function waitForApiHeadroom(budget: number, reserve = observedSpend || TYPICAL_SPEND): Promise<number> {
+  if (!Number.isFinite(budget)) return 0
   let waited = 0
   while (waited < WINDOW_MS + 5_000) {
     if (spentInWindow() + reserve <= budget) return waited
@@ -91,7 +105,8 @@ export async function waitForApiHeadroom(budget: number, reserve = observedSpend
 
 /** True when the page on screen is the throttle notice rather than content. */
 export async function isRateLimited(page: Page): Promise<boolean> {
-  return (await page.getByText(RATE_LIMIT_TEXT).count()) > 0
+  if (!THROTTLE_TEXT) return false
+  return (await page.getByText(THROTTLE_TEXT).count()) > 0
 }
 
 /**

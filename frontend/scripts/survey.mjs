@@ -2,18 +2,18 @@
  * `npm run survey:all` - one command, every page, one dashboard.
  *
  * What it does, in order:
- *   1. regenerates `public/sitemap.xml`, because that file is the page list and a stale one measures a
- *      site that no longer exists (it needs the backend up, and warns rather than fails if it cannot);
- *   2. pins the run that is currently on disk into `survey-baseline/` if no baseline is pinned yet,
- *      since step 3 is what would otherwise destroy the "before" half of the next comparison;
- *   3. clears `survey-results/` so nothing from a previous run can be mistaken for this one;
- *   4. runs the Playwright survey spec for the requested devices, one page at a time, against a
- *      freshly built production preview (`npm run build && npm run preview`, never a reused server);
- *   5. renders `survey-results/dashboard.html` and `survey-results.json` from whatever was collected,
- *      compares them to the pinned baseline, and prints the same summary to the terminal. The JSON is
+ *   1. regenerates the page list, when `pages.source` is 'sitemap' - a stale one measures a site that no
+ *      longer exists (the generator needs the backend up, and warns rather than fails if it cannot);
+ *   2. pins the run that is currently on disk into the `output.baseline/` folder if no baseline is
+ *      pinned yet, since step 3 is what would otherwise destroy the "before" half of the comparison;
+ *   3. clears `output.results/` so nothing from a previous run can be mistaken for this one;
+ *   4. runs the Playwright survey spec for the requested devices, one page at a time, against whatever
+ *      `site.origin` names - or a freshly built production preview when it is null;
+ *   5. renders `dashboard.html` and `survey-results.json` from whatever was collected, compares them to
+ *      the pinned baseline, and prints the same summary to the terminal. The JSON is
  *      the same data, for a program to read.
  *
- * Device flags:
+ * Device flags (the names come from `devices` in survey.config.mjs):
  *
  *     npm run survey:all                        # mobile, the default
  *     npm run survey:all -- --tablet            # one device
@@ -36,15 +36,25 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import survey from '../survey.config.mjs'
 import { buildDashboard, summaryLines } from './survey-dashboard.mjs'
 
 const FRONTEND = path.resolve(import.meta.dirname, '..')
+/** Every switch the suite reads carries the site's prefix; helpers/settings.ts is the TS twin. */
+const envKey = (name) => `${survey.envPrefix}_${name}`
 // Not `test-results/survey`: Playwright clears its own output directory before every run, so a
 // journey test started after this one would erase forty minutes of measurement. The census keeps a
 // directory of its own, git-ignored like the test output it replaced.
-const ROOT = path.join(FRONTEND, 'survey-results')
-const ORIGIN = 'http://localhost:4173'
-const DEVICES = ['mobile', 'tablet', 'desktop']
+const ROOT = path.join(FRONTEND, String(survey.output.results))
+const BASELINE = path.join(FRONTEND, String(survey.output.baseline))
+const SITEMAP_FILE = path.join(FRONTEND, String(survey.pages.sitemap))
+// A named origin means "somebody else serves this" - staging, a local WordPress - so nothing is
+// built, nothing is cleared to make room, and nothing is refused because a port is busy.
+const EXTERNAL = Boolean(survey.site.origin)
+const ORIGIN = String(survey.site.origin || survey.site.previewOrigin)
+const DEVICES = survey.devices.map((device) => String(device.name))
+/** Only true when the census gets its page list from a file this repo can generate. */
+const GENERATES_SITEMAP = !EXTERNAL && survey.pages.source === 'sitemap'
 
 const argv = process.argv.slice(2)
 // `+ 3` is the two leading dashes and the `=`: `--limit=3` starts its value at index name + 3.
@@ -55,7 +65,7 @@ const hasFlag = (name) =>
   argv.includes(`--${name}`) || process.env[`npm_config_${name}`] === 'true' || Boolean(flagValue(name))
 
 const requested = DEVICES.filter((device) => hasFlag(device))
-const devices = hasFlag('all') ? DEVICES : requested.length > 0 ? requested : ['mobile']
+const devices = hasFlag('all') ? DEVICES : requested.length > 0 ? requested : [DEVICES[0]]
 const limit = Number(flagValue('limit') ?? '0')
 if (flagValue('limit') && (!Number.isInteger(limit) || limit < 1)) {
   fail(`--limit wants a positive integer (got "${flagValue('limit')}").`)
@@ -68,48 +78,67 @@ function fail(message) {
 
 // --- preflight -----------------------------------------------------------------
 
-const sitemap = path.join(FRONTEND, 'public', 'sitemap.xml')
-// Always regenerated, never only-when-missing. The sitemap is the page list, and a census that reads a
-// stale one measures the site as it was when someone last thought to build it - which is exactly how a
-// new route goes unnoticed for a month. `scripts/build-sitemap.mjs` takes a couple of seconds.
-const hadSitemap = existsSync(sitemap)
-console.log(hadSitemap ? 'survey: regenerating public/sitemap.xml so the census includes new pages' : 'survey: public/sitemap.xml is missing (it is generated, not committed) - building it now')
-const made = spawnSync('npm', ['run', 'sitemap'], { cwd: FRONTEND, stdio: 'inherit', shell: process.platform === 'win32' })
-if (!hadSitemap && !existsSync(sitemap)) {
-  fail(
-    `could not generate ${sitemap} (exit ${made.status}).\n` +
-      'The generator reads the live catalog, so the backend has to be running:\n\n' +
-      '    cd backend\n    .\\serve.ps1\n    cd ..\\frontend\n    npm run sitemap\n',
+if (GENERATES_SITEMAP) {
+  // Always regenerated, never only-when-missing. The page list is the census, and one that reads a
+  // stale file measures the site as it was when someone last thought to build it - which is exactly how
+  // a new route goes unnoticed for a month. `scripts/build-sitemap.mjs` takes a couple of seconds.
+  const hadSitemap = existsSync(SITEMAP_FILE)
+  console.log(
+    hadSitemap
+      ? `survey: regenerating ${survey.pages.sitemap} so the census includes new pages`
+      : `survey: ${survey.pages.sitemap} is missing (it is generated, not committed) - building it now`,
+  )
+  // The command is run through a shell, exactly as it is written in the config, so it can be a
+  // compound command (`npm run build && npm run preview`) and works on Windows and POSIX alike.
+  const made = spawnSync(String(survey.site.serve.sitemap), { cwd: FRONTEND, stdio: 'inherit', shell: true })
+  if (!hadSitemap && !existsSync(SITEMAP_FILE)) {
+    fail(
+      `could not generate ${SITEMAP_FILE} (exit ${made.status}).\n` +
+        'The generator reads the live catalog, so the backend has to be running:\n\n' +
+        `    ${survey.site.startHint}\n    ${survey.site.serve.sitemap}\n`,
+    )
+  }
+  if (made.status !== 0) {
+    // There is a sitemap to read, just possibly not a current one. Measuring it beats refusing to run,
+    // and the comparison section will name any page that turned up later.
+    console.log(`survey: the generator exited ${made.status} - measuring the page list already on disk, which may not list the newest pages`)
+  }
+} else {
+  console.log(
+    EXTERNAL
+      ? `survey: site.origin is set, so nothing is built - the page list is ${survey.pages.source === 'urls' ? 'written in survey.config.mjs' : `read from ${survey.pages.sitemap}`}`
+      : `survey: pages.source is '${survey.pages.source}', so no sitemap is generated`,
   )
 }
-if (made.status !== 0) {
-  // There is a sitemap to read, just possibly not a current one. Measuring it beats refusing to run,
-  // and the comparison section will name any page that turned up later.
-  console.log(`survey: the generator exited ${made.status} - measuring the sitemap already on disk, which may not list the newest pages`)
-}
 
-const previewAlive = await fetch(`${ORIGIN}/`, { signal: AbortSignal.timeout(4000) })
-  .then((response) => response.status)
-  .catch(() => 0)
+// Nothing is started when the origin is somebody else's, so a busy port is not this run's problem.
+const previewAlive = EXTERNAL
+  ? 0
+  : await fetch(`${ORIGIN}/`, { signal: AbortSignal.timeout(4000) })
+      .then((response) => response.status)
+      .catch(() => 0)
 
 const plan = {
   devices,
-  limit: limit || 'all pages in the sitemap',
+  limit: limit || 'all pages in the page list',
   origin: ORIGIN,
-  sitemap: 'public/sitemap.xml (regenerated now, not only when missing)',
-  baseline: existsSync(path.join(FRONTEND, 'survey-baseline', 'BASELINE.json'))
-    ? 'survey-baseline/ - this run will be compared against it'
+  pages:
+    survey.pages.source === 'urls'
+      ? 'survey.config.mjs (pages.urls)'
+      : `${survey.pages.sitemap} (${GENERATES_SITEMAP ? 'regenerated now, not only when missing' : 'used as it stands'})`,
+  baseline: existsSync(path.join(BASELINE, 'BASELINE.json'))
+    ? `${survey.output.baseline}/ - this run will be compared against it`
     : existsSync(path.join(ROOT, 'data', 'vitals'))
-      ? 'none pinned yet - the run on disk is snapshotted into survey-baseline/ first'
+      ? 'none pinned yet - the run on disk is snapshotted into the baseline folder first'
       : 'none, and nothing on disk to pin - the dashboard skips the comparison section',
-  webServer: 'npm run build && npm run preview (always a fresh build, never a reused server)',
+  webServer: EXTERNAL ? 'none - site.origin is served by something else' : `${survey.site.serve.preview} (always a fresh build, never a reused server)`,
   config: 'playwright.survey.config.ts',
   spec: 'tests/browser/survey/pages.spec.ts',
   out: path.relative(FRONTEND, ROOT),
   // One trace per journey is recorded, and only a breached journey keeps its file: about 5.5 MB of JSON
-  // each. `BSTORE_SURVEY_TRACE=0` turns the recording off (that is how its cost gets measured) and
+  // each. `${prefix}_SURVEY_TRACE=0` turns the recording off (that is how its cost gets measured) and
   // `=all` keeps every file, which is how the save path gets checked without waiting for a bad page.
-  traces: `Chrome performance trace per journey, kept where journey INP > 200ms or CLS > 0.1 (mode: ${process.env.BSTORE_SURVEY_TRACE ?? 'breach'})`,
+  traces: `Chrome performance trace per journey, kept where journey INP > ${survey.trace.inpMs}ms or CLS > ${survey.trace.cls} (mode: ${process.env[envKey('SURVEY_TRACE')] ?? 'breach'})`,
 }
 
 console.log(`survey: ${JSON.stringify(plan, null, 2)}`)
@@ -123,7 +152,7 @@ if (previewAlive) {
   fail(
     `${ORIGIN} is already answering, and this run must own it: the config refuses to reuse a\n` +
       'server it did not start, because measuring a preview that was built before the last change is\n' +
-      'how a regression hides. Stop whatever is serving :4173 and run this again.',
+      'how a regression hides. Stop whatever is serving that port and run this again.',
   )
 }
 
@@ -131,16 +160,15 @@ if (previewAlive) {
 
 // The baseline is pinned before this folder is deleted, because `rmSync` below is exactly what would
 // otherwise destroy the "before" half of the next comparison. It only ever fills an empty
-// `survey-baseline/` - a baseline you already pinned is never replaced by a run, or it would follow the
+// baseline folder - a baseline you already pinned is never replaced by a run, or it would follow the
 // numbers instead of holding them still.
-const BASELINE = path.join(FRONTEND, 'survey-baseline')
 if (!existsSync(path.join(BASELINE, 'BASELINE.json')) && existsSync(path.join(ROOT, 'data', 'vitals'))) {
   console.log('survey: no pinned baseline exists, snapshotting the run that is on disk before it is cleared')
   const pinned = spawnSync(process.execPath, [path.join(FRONTEND, 'scripts', 'survey-baseline.mjs')], { cwd: FRONTEND, stdio: 'inherit' })
   if (pinned.status !== 0) console.log('survey: the snapshot failed - continuing, and this run will have nothing to compare against')
 }
 
-// Fresh every run, and only this folder: the survey writes nothing outside survey-results/.
+// Fresh every run, and only this folder: the survey writes nothing outside its own run directory.
 rmSync(ROOT, { recursive: true, force: true })
 for (const dir of ['data/vitals', 'data/audit', 'shots', 'reports', 'traces']) mkdirSync(path.join(ROOT, dir), { recursive: true })
 
@@ -154,10 +182,10 @@ const run = spawnSync(
   {
     cwd: FRONTEND,
     stdio: 'inherit',
-    // One page at a time is already the default (helpers/settings.ts: workerCount() is 1 because
-    // `php artisan serve` handles one request at a time); this makes it unambiguous even in a shell
-    // that exports BSTORE_WORKERS.
-    env: { ...process.env, BSTORE_WORKERS: '1', ...(limit ? { BSTORE_SURVEY_LIMIT: String(limit) } : {}) },
+    // `budgets.workers` is already the default (helpers/settings.ts: 1 for this site, because
+    // `php artisan serve` handles one request at a time); setting it here makes the run unambiguous
+    // even in a shell that exports the worker switch.
+    env: { ...process.env, [envKey('WORKERS')]: String(survey.budgets.workers), ...(limit ? { [envKey('SURVEY_LIMIT')]: String(limit) } : {}) },
   },
 )
 const durationMs = Date.now() - started
@@ -207,14 +235,14 @@ for (const fix of summary.fixes) {
 for (const line of summaryLines(built.payload)) console.log(line)
 // Why the layout moved and what the browser was busy with, from the journey rather than the lab.
 if (summary.causes.length) {
-  console.log('  why the layout moved (journey attribution, rows over CLS 0.1):')
+  console.log(`  why the layout moved (journey attribution, rows over CLS ${survey.thresholds.cls[0]}):`)
   for (const cause of summary.causes) {
     console.log(`    - ${cause.phase}: ${cause.means} - ${cause.pages} of ${summary.pages} pages, worst CLS ${fmt(cause.worst, 3)}`)
     console.log(`      e.g. ${cause.example}`)
   }
 }
 if (summary.frameCauses.length) {
-  console.log('  slow interactions blamed on a script (Long Animation Frames, rows over INP 200ms):')
+  console.log(`  slow interactions blamed on a script (Long Animation Frames, rows over INP ${survey.thresholds.inp[0]}ms):`)
   for (const entry of summary.frameCauses) {
     console.log(`    - ${entry.cause} - ${entry.pages} of ${summary.pages} pages, worst INP ${entry.worstInp}ms`)
     console.log(`      e.g. ${entry.example}`)
@@ -229,7 +257,7 @@ if (summary.frameCauses.length) {
     `  traces: ${t.kept} kept (${mb(t.bytes)}) across ${t.pages} of ${summary.pages} pages, from ${t.recorded} journeys recorded;` +
       ` ${mb(t.capturedBytes)} of trace JSON produced${wire}`,
   )
-  if (t.kept) console.log(`    open one in Chrome DevTools > Performance (survey-results/${t.dir})`)
+  if (t.kept) console.log(`    open one in Chrome DevTools > Performance (${path.join(path.relative(FRONTEND, ROOT), t.dir)})`)
 }
 console.log(`\ndashboard: ${path.relative(FRONTEND, built.file)}`)
 console.log(`results:   ${path.relative(FRONTEND, built.resultsFile)} (same numbers, shaped for a program)`)

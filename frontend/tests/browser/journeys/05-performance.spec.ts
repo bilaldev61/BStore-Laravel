@@ -3,9 +3,9 @@ import path from 'node:path'
 import { ROUTES } from '../fixtures/urls'
 import { firstProductSlug } from '../helpers/catalog'
 import { gotoReady, scrollThrough } from '../helpers/nav'
-import { allowsWriteOps, lighthouseAudits } from '../helpers/settings'
+import { allowsWriteOps, envKey, lighthouseAudits } from '../helpers/settings'
 import { auditRoutes, formFactorFor, formatAudit, type AuditTarget } from '../helpers/audit'
-import { readVitals } from '../helpers/vitals'
+import { readVitals, COLLECTOR } from '../helpers/vitals'
 
 /**
  * Visitor 5 - the performance contract.
@@ -32,11 +32,11 @@ test.describe('Web Vitals collected for this profile', () => {
     await page.getByRole('button', { name: /Switch to (dark|light) mode/ }).click()
 
     const vitals = await readVitals(page)
-    expect(vitals, 'the collector never installed - window.__bstoreVitals is missing').not.toBeNull()
+    expect(vitals, `the collector never installed - window.${COLLECTOR.globalName} is missing`).not.toBeNull()
     const snapshot = vitals!
 
     testInfo.annotations.push({ type: 'web-vitals (this machine, unthrottled)', description: JSON.stringify(snapshot) })
-    testInfo.annotations.push({ type: 'write-mode', description: allowsWriteOps() ? 'BSTORE_ALLOW_WRITE_OPS=1' : 'read-only run' })
+    testInfo.annotations.push({ type: 'write-mode', description: allowsWriteOps() ? `${envKey('ALLOW_WRITE_OPS')}=1` : 'read-only run' })
 
     // Presence is asserted, grades are reported: a dev-server number is not a field number,
     // which is why the same suite runs against `npm run build && npm run preview` too, and why

@@ -1,10 +1,10 @@
 /**
  * `npm run survey:baseline` - pin one survey run so the next one can be measured against it.
  *
- * Why this exists at all: `scripts/survey.mjs` deletes `survey-results/` at the start of every run
- * (line 116), so without a snapshot the "before" half of a before/after comparison is destroyed by
+ * Why this exists at all: `scripts/survey.mjs` deletes the run directory at the start of every run, so
+ * without a snapshot the "before" half of a before/after comparison is destroyed by
  * the run that is supposed to produce the "after" half. The baseline therefore lives OUTSIDE
- * `survey-results/`, in `survey-baseline/`, and nothing but this script writes it.
+ * `output.results`, in `output.baseline`, and nothing but this script writes it.
  *
  * It also does one thing a plain copy cannot. The failing accessibility / SEO / best-practice checks
  * were not collected when the run being snapshotted happened - `helpers/audit.ts` only harvested the
@@ -18,18 +18,19 @@
  * `--force` once the site has actually changed and you want the new state as the reference.
  *
  * Flags:
- *     node scripts/survey-baseline.mjs                 # snapshot survey-results/ -> survey-baseline/
+ *     node scripts/survey-baseline.mjs                 # snapshot the run -> the baseline folder
  *     node scripts/survey-baseline.mjs --force         # replace an existing baseline
  *     node scripts/survey-baseline.mjs --status        # what is in the baseline, nothing written
- *     node scripts/survey-baseline.mjs --backfill-live # add the checks field to survey-results/ in place
+ *     node scripts/survey-baseline.mjs --backfill-live # add the checks field to the run in place
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import survey from '../survey.config.mjs'
 
 const FRONTEND = path.resolve(import.meta.dirname, '..')
-const SOURCE = path.join(FRONTEND, 'survey-results')
-const TARGET = path.join(FRONTEND, 'survey-baseline')
+const SOURCE = path.join(FRONTEND, String(survey.output.results))
+const TARGET = path.join(FRONTEND, String(survey.output.baseline))
 const argv = process.argv.slice(2)
 const force = argv.includes('--force')
 const status = argv.includes('--status')
@@ -41,8 +42,9 @@ const fail = (message) => {
 }
 
 /** Same rule `helpers/audit.ts` uses for performance findings, applied to the other three categories. */
-const SKIPPED_MODES = ['manual', 'notApplicable', 'error', 'informative']
-const CATEGORIES = ['accessibility', 'best-practices', 'seo']
+const SKIPPED_MODES = survey.lab.unjudgedModes
+const CATEGORIES = survey.lab.checkCategories
+const FAIL_BELOW = Number(survey.lab.failBelow)
 
 function describeElements(audit) {
   const items = audit?.details?.items ?? []
@@ -80,7 +82,7 @@ function checksOf(lhr) {
   for (const category of CATEGORIES) {
     for (const ref of lhr?.categories?.[category]?.auditRefs ?? []) {
       const audit = lhr.audits?.[ref.id]
-      if (!audit || audit.score === null || audit.score >= 0.9) continue
+      if (!audit || audit.score === null || audit.score >= FAIL_BELOW) continue
       if (SKIPPED_MODES.includes(audit.scoreDisplayMode)) continue
       checks.push({
         category,
@@ -133,8 +135,8 @@ function backfillChecks(dir, reportRoot) {
 
 // --- --backfill-live: the same extraction, applied to the run on disk ----------------------------
 // A run measured before the field existed still has every Lighthouse report, so the failed checks can
-// be recovered without spending another forty minutes. This edits survey-results/ in place, which the
-// snapshot deliberately never does.
+// be recovered without spending another forty minutes. This edits the run directory in place, which
+// the snapshot deliberately never does.
 if (backfillLive) {
   const dir = path.join(SOURCE, 'data', 'audit')
   if (!existsSync(dir)) fail(`no audit rows at ${path.relative(FRONTEND, dir)} - run \`npm run survey:all\` first.`)
@@ -142,7 +144,7 @@ if (backfillLive) {
   console.log(`backfill-live: ${path.relative(FRONTEND, dir)}`)
   console.log(`  ${done.filled} rows gained a checks field, ${done.present} already had one${done.missing ? `, ${done.missing} had no report on disk` : ''}`)
   if (done.filled) {
-    console.log(`  same rule the collector now applies (score < 0.9 over [${CATEGORIES.join(', ')}]), so the two are comparable`)
+    console.log(`  same rule the collector now applies (score < ${FAIL_BELOW} over [${CATEGORIES.join(', ')}]), so the two are comparable`)
     console.log('  next: node scripts/survey-dashboard.mjs   # re-render, no measurement')
   }
   process.exit(0)
@@ -170,7 +172,7 @@ if (existsSync(TARGET) && !force) {
   fail(
     `a baseline already exists (captured ${meta.capturedAt ?? 'unknown'}, ${meta.rows ?? '?'} rows).\n` +
       '  It is pinned on purpose so a comparison has something fixed to measure against.\n' +
-      '  Re-pin with `npm run survey:baseline -- --force`, which replaces it with the run now in survey-results/.',
+      `  Re-pin with \`npm run survey:baseline -- --force\`, which replaces it with the run now in ${survey.output.results}/`,
   )
 }
 
@@ -206,7 +208,7 @@ writeFileSync(
   path.join(TARGET, 'BASELINE.json'),
   JSON.stringify(
     {
-      schema: 'bstore-survey-baseline/1',
+      schema: survey.output.baselineSchema,
       capturedAt: new Date().toISOString(),
       source: { startedAt: run.startedAt ?? null, finishedAt: run.finishedAt ?? null, durationMs: run.durationMs ?? null, durationMinutes: run.durationMs ? Number((run.durationMs / 60000).toFixed(1)) : null, exitCode: run.exitCode ?? null },
       devices: run.devices ?? [],
@@ -220,7 +222,7 @@ writeFileSync(
         alreadyPresent: alreadyHad,
         rowsWithoutAReport: missingReport,
         source: backfilled ? 'extracted from reports/*.html (the embedded window.__LIGHTHOUSE_JSON__)' : 'stored by helpers/audit.ts at collection time',
-        rule: `score < 0.9 and scoreDisplayMode not in [${SKIPPED_MODES.join(', ')}], over categories [${CATEGORIES.join(', ')}]`,
+        rule: `score < ${FAIL_BELOW} and scoreDisplayMode not in [${SKIPPED_MODES.join(', ')}], over categories [${CATEGORIES.join(', ')}]`,
       },
       note: 'Pinned by `npm run survey:baseline`. `npm run survey:all` reads it and never writes it; --force re-pins.',
     },

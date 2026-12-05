@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { resolveApiBaseUrl } from './settings'
-import { recoverFromThrottle } from './throttle'
+import survey from '../../../survey.config.mjs'
+import { envKey, resolveApiBaseUrl } from './settings'
+import { limitPerMinute, recoverFromThrottle } from './throttle'
 
 /**
  * Navigation helpers.
@@ -10,13 +11,28 @@ import { recoverFromThrottle } from './throttle'
  * them for tests alone was judged not worth the surface area). The one place a CSS
  * selector is used is a `header`/`footer` scoping tag, because the storefront renders
  * `nav[aria-label="Product categories"]` in both.
+ *
+ * Two of these are the site's shape rather than the tool's, so they are read from
+ * `journey.ready` in survey.config.mjs: which element proves the catalog grid exists, and which
+ * one proves the chrome is painted. Everything else below is a journey's own business.
  */
 
 export const header = (page: Page) => page.locator('header')
 export const footer = (page: Page) => page.locator('footer')
 export const categoryNav = (page: Page) => header(page).locator('nav[aria-label="Product categories"]')
 export const phoneBar = (page: Page) => page.getByRole('navigation', { name: 'Primary' })
-export const grid = (page: Page) => page.locator('#products')
+
+/** The catalog grid section, named by the config. Resolved lazily so a site without one can load. */
+export const grid = (page: Page): Locator => {
+  const selector = survey.journey.ready.gridSelector as string | null
+  if (!selector) {
+    throw new Error(
+      'A grid helper ran with journey.ready.gridSelector = null in survey.config.mjs.\n' +
+        'Set the selector for the site\'s catalog section, or do not call a grid helper on it.',
+    )
+  }
+  return page.locator(selector)
+}
 
 /**
  * Areas no storefront journey may enter. /admin/* is a route in App.tsx that hands the
@@ -29,6 +45,8 @@ const OFF_LIMITS = ['/admin', '/account', '/checkout', '/orders']
  * "The page is usable" for this SPA means three things: the shell is painted, the
  * catalog section has left its skeleton, and the grid did not fall back to the
  * retry card - which is what the storefront shows when the API origin is unreachable.
+ *
+ * Only pages whose type is listed in `journey.ready.gridTypes` can be waited on this way.
  */
 export async function gotoReady(page: Page, path = '/'): Promise<void> {
   await gotoShell(page, path)
@@ -36,12 +54,21 @@ export async function gotoReady(page: Page, path = '/'): Promise<void> {
 }
 
 /**
- * Waits for the app shell only. Pages without the #products section (such as /contacts)
+ * Waits for the app shell only. Pages without the catalog grid (such as /contacts)
  * must use this, because gotoReady would poll forever for cards that never exist.
+ *
+ * A site whose shell has no stable landmark sets `journey.ready.shellSelector` to null and gets a
+ * network-idle wait instead: still a real signal that something painted, just a weaker one, and the
+ * survey notes it on the row.
  */
 export async function gotoShell(page: Page, path = '/'): Promise<void> {
   await page.goto(path, { waitUntil: 'domcontentloaded' })
-  await expect(page.getByRole('search').getByLabel('Search products')).toBeVisible()
+  const shell = survey.journey.ready.shellSelector as string | null
+  if (shell) {
+    await expect(page.locator(shell).first()).toBeVisible()
+    return
+  }
+  await page.waitForLoadState('networkidle', { timeout: Number(survey.journey.ready.idleTimeoutMs) }).catch(() => {})
 }
 
 /** What the catalog area is doing right now, with the page's own words when it failed. */
@@ -89,9 +116,9 @@ export async function expectGridReady(page: Page): Promise<void> {
     `The catalog never rendered on ${page.url()}` +
       `${state.state === 'error' && state.detail ? ` - the page says: "${state.detail}"` : ' - no cards and no error card appeared before the timeout'}.\n` +
       `Check the API origin the browser was given: ${resolveApiBaseUrl()}.\n` +
-      'Two known reasons this appears: `php artisan serve` handles one request at a time, so\n' +
-      'more than one worker (BSTORE_WORKERS) can queue a fetch until the browser gives up on\n' +
-      'it; and the API is throttled at 60 requests/minute per IP, which a whole suite shares.',
+      'Two known reasons this appears: the dev server may handle one request at a time, so\n' +
+      `more than one worker (${envKey('WORKERS')}) can queue a fetch until the browser gives up on\n` +
+      `it; and the API is throttled at ${limitPerMinute()} requests/minute per IP, which a whole suite shares.`,
   )
 }
 

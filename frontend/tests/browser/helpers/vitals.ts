@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
+import survey from '../../../survey.config.mjs'
 
 /**
  * A local Web Vitals collector.
@@ -131,11 +132,18 @@ export type VitalsSnapshot = {
  */
 const NO_ELEMENT = 'the document, not an element'
 
-declare global {
-  interface Window {
-    __bstoreVitals?: VitalsSnapshot
-  }
+/**
+ * What the injected collector needs from the config, as one serialisable object.
+ *
+ * `addInitScript` sends the function's source into the page along with this argument, so the site's
+ * globals cannot be read from the module scope inside the collector and have to arrive as data.
+ */
+export const COLLECTOR = {
+  globalName: String(survey.collector.globalName),
+  eventFloorMs: Number(survey.collector.eventFloorMs),
 }
+
+export type CollectorOptions = typeof COLLECTOR
 
 /** TypeScript's lib.dom has no LayoutShiftMetric yet; these are the fields the spec defines. */
 type LayoutShiftEntry = PerformanceEntry & {
@@ -172,18 +180,21 @@ type LongAnimationFrameEntry = PerformanceEntry & {
 
 /**
  * Passed to `context.addInitScript`, which serialises the function - so it must not
- * close over anything from this module.
+ * close over anything from this module. The site's globals arrive in `opts` instead.
  */
-export function installVitalCollector(): void {
+export function installVitalCollector(opts: CollectorOptions): void {
+  const GLOBAL_NAME = opts.globalName
+
   /**
    * Event Timing's floor, and it is a local rather than a module constant on purpose:
    * `addInitScript` serialises this function, so anything it closed over from the module would be
    * undefined in the page. Chromium quantises `duration` to 8 ms and refuses a `durationThreshold`
-   * below 16 ms, so 16 is the smallest interaction Event Timing can report at all. It is written into
-   * the snapshot as `inpFloor` so every reader learns the floor a row was measured against from the
-   * row itself, and a change here cannot desync the collector from the report.
+   * below 16 ms, so 16 is the smallest interaction Event Timing can report at all - which is what
+   * `collector.eventFloorMs` is set to. It is written into the snapshot as `inpFloor` so every reader
+   * learns the floor a row was measured against from the row itself, and a change there cannot
+   * desync the collector from the report.
    */
-  const EVENT_FLOOR_MS = 16
+  const EVENT_FLOOR_MS = opts.eventFloorMs
 
   const vitals: VitalsSnapshot = {
     lcp: null,
@@ -199,7 +210,7 @@ export function installVitalCollector(): void {
     markers: { domContentLoaded: null, load: null, fontsReady: null, firstScroll: null, firstInput: null, click: null },
     targets: [],
   }
-  window.__bstoreVitals = vitals
+  ;(window as unknown as Record<string, VitalsSnapshot>)[GLOBAL_NAME] = vitals
 
   // Kept inside the installer for the same reason as everything else here: the function is
   // serialised into the page, so it can only use what it declares.
@@ -661,7 +672,10 @@ function attributeInp(snapshot: VitalsSnapshot): VitalsSnapshot {
 export async function readVitals(page: Page): Promise<VitalsSnapshot | null> {
   try {
     // `evaluate` hands back a structured clone, so writing the blame onto it cannot reach the page.
-    const snapshot = await page.evaluate(() => (window.__bstoreVitals ? { ...window.__bstoreVitals } : null))
+    const snapshot = await page.evaluate((name) => {
+      const store = window as unknown as Record<string, VitalsSnapshot | undefined>
+      return store[name] ? { ...store[name] } : null
+    }, COLLECTOR.globalName)
     return snapshot ? attributeInp(snapshot) : null
   } catch {
     // The tab may already be gone after a failed step; the absence of numbers is not a failure.
@@ -670,20 +684,18 @@ export async function readVitals(page: Page): Promise<VitalsSnapshot | null> {
 }
 
 /**
- * "Good / needs improvement / poor" cut-offs published by web-vitals.info. They are
- * fixed thresholds, not project opinions, so they are inlined instead of configurable.
+ * "Good / needs improvement / poor" cut-offs. They are Google's published thresholds, and they are
+ * shared with the dashboard through `thresholds` in survey.config.mjs so the two can never grade the
+ * same number differently.
  *
- * The Omit list is the compiler's check that every new snapshot field is either graded or
+ * The explicit key list is the compiler's check that every new snapshot field is either graded or
  * deliberately not: `inpFloor` is metadata about how INP was measured, so it has no band.
  */
-const GRADES: Record<
-  keyof Omit<VitalsSnapshot, 'cls' | 'interactions' | 'inpFloor' | 'clsShifts' | 'longFrames' | 'worstEvent' | 'markers' | 'targets'>,
-  [number, number]
-> = {
-  lcp: [2500, 4000],
-  inp: [200, 500],
-  fcp: [1800, 3000],
-  ttfb: [800, 1800],
+const GRADES: Record<keyof Omit<VitalsSnapshot, 'cls' | 'interactions' | 'inpFloor' | 'clsShifts' | 'longFrames' | 'worstEvent' | 'markers' | 'targets'>, [number, number]> = {
+  lcp: survey.thresholds.lcp,
+  inp: survey.thresholds.inp,
+  fcp: survey.thresholds.fcp,
+  ttfb: survey.thresholds.ttfb,
 }
 
 function gradeMs(value: number | null, key: keyof typeof GRADES): string {
@@ -693,7 +705,8 @@ function gradeMs(value: number | null, key: keyof typeof GRADES): string {
 }
 
 function gradeCls(value: number): string {
-  return value <= 0.1 ? 'good' : value <= 0.25 ? 'needs-improvement' : 'poor'
+  const [good, poor] = survey.thresholds.cls
+  return value <= good ? 'good' : value <= poor ? 'needs-improvement' : 'poor'
 }
 
 const ms = (value: number | null) => (value === null ? 'n/a' : `${value}ms`)

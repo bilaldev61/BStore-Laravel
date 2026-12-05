@@ -4,6 +4,7 @@ import { chromium } from '@playwright/test'
 import { launch } from 'chrome-launcher'
 import lighthouse, { desktopConfig } from 'lighthouse'
 import type { DeviceProfile } from '../devices/profiles'
+import survey from '../../../survey.config.mjs'
 
 /**
  * Lighthouse as a library, driven by Playwright's own Chromium.
@@ -76,16 +77,17 @@ export type RouteAudit = {
 }
 
 /**
- * Lighthouse has two form factors, and the choice changes the throttling preset rather than the
- * viewport - the viewport is set separately below from our own device profile.
+ * Lighthouse's preset for a profile, taken from `devices[].formFactor` in survey.config.mjs.
  *
- * Tablet goes to the mobile preset deliberately: an 820 px viewport renders the desktop layout
- * (see devices/profiles.ts), but the device it stands for is a mobile-class machine, and the
- * desktop preset's 1x CPU would report a number nobody on a tablet will ever see. Lighthouse
- * offers two buckets rather than three, so a tablet is a judgement, not a measurement.
+ * The choice changes the throttling preset rather than the viewport - the viewport is set separately
+ * below from our own device profile. Tablet is mapped to the mobile preset deliberately: an 820 px
+ * viewport renders the desktop layout, but the device it stands for is a mobile-class machine, and the
+ * desktop preset's 1x CPU would report a number nobody on a tablet will ever see. Lighthouse offers two
+ * buckets rather than three, so a tablet is a judgement, not a measurement - which is why it is written
+ * down in the config rather than derived here.
  */
 export function formFactorFor(profile: DeviceProfile): 'mobile' | 'desktop' {
-  return profile.name === 'desktop' ? 'desktop' : 'mobile'
+  return profile.formFactor
 }
 
 const METRIC_AUDITS = {
@@ -99,13 +101,16 @@ const METRIC_AUDITS = {
 const METRIC_IDS: ReadonlySet<string> = new Set(Object.values(METRIC_AUDITS))
 
 /** The three categories whose failing audits become `checks`. Performance has `findings` instead. */
-const CHECK_CATEGORIES = ['accessibility', 'best-practices', 'seo'] as const
+const CHECK_CATEGORIES = survey.lab.checkCategories
 
 /** Scored audits that cannot fail: nothing was checked, or the check is a human's job. */
-const UNJUDGED_MODES = ['manual', 'notApplicable', 'error', 'informative']
+const UNJUDGED_MODES = survey.lab.unjudgedModes
+
+/** Below this an audit counts as failed. Lighthouse's own green line, shared with the baseline script. */
+const FAIL_BELOW = Number(survey.lab.failBelow)
 
 function isFailing(audit: { score: number | null; scoreDisplayMode?: string } | undefined): boolean {
-  return !!audit && audit.score !== null && audit.score < 0.9 && !UNJUDGED_MODES.includes(audit.scoreDisplayMode ?? '')
+  return !!audit && audit.score !== null && audit.score < FAIL_BELOW && !UNJUDGED_MODES.includes(audit.scoreDisplayMode ?? '')
 }
 
 /**
@@ -248,10 +253,10 @@ export async function auditRoutes(opts: {
     const flags: LighthouseFlags = {
       port: chrome.port,
       output: ['json', 'html'],
-      // Four categories, not three: `npm run survey:all` reports an SEO column beside the other
-      // three. The gate in journeys/05-performance.spec.ts asserts on the performance metrics
-      // alone, so the extra category costs about a second per route and cannot change a verdict.
-      onlyCategories: ['performance', 'accessibility', 'best-practices', 'seo'],
+      // Four categories by default, not three: `npm run survey:all` reports an SEO column beside the
+      // other three. The gate in journeys/05-performance.spec.ts asserts on the performance metrics
+      // alone, so the extra categories cost about a second per route and cannot change a verdict.
+      onlyCategories: [...survey.lab.auditCategories] as LighthouseFlags['onlyCategories'],
       formFactor,
       // Our geometry, not Lighthouse's default, so the CSS breakpoints under audit are the ones
       // the device profiles claim to exercise.

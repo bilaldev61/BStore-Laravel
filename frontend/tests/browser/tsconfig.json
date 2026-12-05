@@ -4,6 +4,10 @@
     "lib": ["ES2023", "DOM"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    // survey.config.mjs is the one file that names the site, and the suite imports it. allowJs is on
+    // so TypeScript reads its types off the literal instead of demanding a parallel .d.ts that would
+    // drift from it. checkJs stays off: the config is data, and its comments are the review.
+    "allowJs": true,
     "types": ["node"],
     "skipLibCheck": true,
     "isolatedModules": true,
@@ -17,6 +21,7 @@
   },
   "include": [
     "./**/*.ts",
+    "../../survey.config.mjs",
     "../../playwright.config.ts",
     "../../playwright.preview.config.ts",
     "../../playwright.audit.config.ts",

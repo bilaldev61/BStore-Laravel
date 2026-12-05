@@ -1,9 +1,15 @@
 import { test as base, expect } from '@playwright/test'
 import path from 'node:path'
+import survey from '../../survey.config.mjs'
 import { profileFor, type DeviceProfile } from './devices/profiles'
 import { readTarget, resolveBaseUrl, workerCount } from './helpers/settings'
-import { formatVitals, installVitalCollector, readVitals, writeVitalsReport } from './helpers/vitals'
-import { apiBudget, recordApiCalls, throttle, waitForApiHeadroom } from './helpers/throttle'
+import { COLLECTOR, formatVitals, installVitalCollector, readVitals, writeVitalsReport } from './helpers/vitals'
+import { apiBudget, limitPerMinute, recordApiCalls, throttle, waitForApiHeadroom } from './helpers/throttle'
+
+/** The path prefix that identifies a backend response, from `budgets` in survey.config.mjs. */
+const API_PATH_PREFIX = (survey.budgets.apiPathPrefix as string | null) ?? null
+/** CLS above which the annotation names the element that moved, from `thresholds`. */
+const CLS_GOOD_CEILING = Number(survey.thresholds.cls[0])
 
 /**
  * The one fixture every journey shares.
@@ -28,7 +34,7 @@ const BENIGN_PAGE_ERRORS = /ResizeObserver loop (completed with undelivered noti
 export type Journey = {
   profile: DeviceProfile
   baseUrl: string
-  /** How much of the backend's 60 requests/minute this test spent, and how much of it was refused. */
+  /** How much of the host's per-IP request budget this test spent, and how much of it was refused. */
   api: { calls: number; throttled: number }
 }
 
@@ -42,7 +48,10 @@ export const test = base.extend<Fixtures>({
       const profile = profileFor(testInfo.project.name)
       const baseUrl = resolveBaseUrl()
 
-      await context.addInitScript(installVitalCollector)
+      // The second argument is passed to the collector as plain data: `addInitScript` serialises the
+      // function, so anything it needs from the config has to arrive as an argument rather than as a
+      // closure over this module.
+      await context.addInitScript(installVitalCollector, COLLECTOR)
 
       // Playwright does not fail a test when the page throws: an uncaught exception is only
       // an event. So a gallery that dies, or a reducer that blows up in a branch no
@@ -55,11 +64,12 @@ export const test = base.extend<Fixtures>({
         pageErrors.push(`${error.name}: ${error.message}\n${(error.stack ?? '').trim()}`)
       })
 
-      // The storefront and the throttle share one budget and one client IP, so the run keeps
+      // The site and the throttle share one budget and one client IP, so the run keeps
       // score: a journey that spent 30 of 60 requests per minute is worth knowing about.
       const api = { calls: 0, throttled: 0 }
       page.on('response', (response) => {
-        if (!new URL(response.url()).pathname.startsWith('/api/')) return
+        if (API_PATH_PREFIX === null) return
+        if (!new URL(response.url()).pathname.startsWith(API_PATH_PREFIX)) return
         api.calls += 1
         if (response.status() === 429) api.throttled += 1
       })
@@ -89,7 +99,7 @@ export const test = base.extend<Fixtures>({
         if (throttle.recoveries > recoveries) {
           testInfo.annotations.push({
             type: 'rate-limited',
-            description: 'the API throttle (60/min per IP) answered this test; the suite waited one window and reloaded',
+            description: `the API throttle (${limitPerMinute()}/min per IP) answered this test; the suite waited one window and reloaded`,
           })
         }
         if (api.calls > 0) {
@@ -99,8 +109,8 @@ export const test = base.extend<Fixtures>({
         const vitals = await readVitals(page)
         if (vitals) {
           testInfo.annotations.push({ type: 'web-vitals (this machine, unthrottled)', description: formatVitals(vitals) })
-          // Above the 0.1 budget the number is worth naming: which element moved, and by how much.
-          if (vitals.cls > 0.1 && vitals.clsShifts.length > 0) {
+          // Above the good ceiling the number is worth naming: which element moved, and by how much.
+          if (vitals.cls > CLS_GOOD_CEILING && vitals.clsShifts.length > 0) {
             testInfo.annotations.push({
               type: 'cls-source',
               description: vitals.clsShifts.map((shift) => `${shift.moved} (${shift.value})`).join(' | '),

@@ -1,6 +1,7 @@
 import process from 'node:process'
-import { checkSafetyGuards, readTarget, resolveApiBaseUrl, resolveBaseUrl, workerCount } from './helpers/settings'
-import { apiBudget } from './helpers/throttle'
+import survey from '../../survey.config.mjs'
+import { checkSafetyGuards, envKey, readTarget, resolveApiBaseUrl, resolveBaseUrl, usesExternalOrigin, workerCount } from './helpers/settings'
+import { apiBudget, limitPerMinute } from './helpers/throttle'
 
 /**
  * Runs once per suite, before any browser starts, and aborts the whole run if this
@@ -10,18 +11,33 @@ import { apiBudget } from './helpers/throttle'
  * frontend. So only the backend - which this suite never launches, because serve.ps1
  * deliberately refuses to join an already-bound port - is probed here. The storefront is
  * verified inside the journeys, where a failure names the page it could not load.
+ *
+ * What is probed, and how the content count is read out of the answer, comes from
+ * `pages.probe` in survey.config.mjs. A site with no JSON catalog sets it to null and this
+ * whole check steps aside, because "the API is down" is not a finding about a WordPress theme.
  */
 
-type ApiListMeta = { meta?: { total?: number } }
+/** Shape of the startup probe as the config declares it. */
+type ProbeSpec = { path: string; totalField: string; minTotal: number }
 
-async function probe(url: string): Promise<{ ok: boolean; status: number; json: (ApiListMeta & { data?: unknown[] }) | null }> {
+async function probe(url: string): Promise<{ ok: boolean; status: number; json: unknown }> {
   try {
     const response = await fetch(url, { headers: { Accept: 'application/json' } })
-    const json = response.ok ? ((await response.json().catch(() => null)) as (ApiListMeta & { data?: unknown[] }) | null) : null
+    const json = response.ok ? await response.json().catch(() => null) : null
     return { ok: response.ok, status: response.status, json }
   } catch {
     return { ok: false, status: 0, json: null }
   }
+}
+
+/** Follow a dotted path (`meta.total`) through a response body, so the field name stays config data. */
+function pickValue(source: unknown, dottedPath: string): number | null {
+  let node: unknown = source
+  for (const part of dottedPath.split('.')) {
+    if (typeof node !== 'object' || node === null) return null
+    node = (node as Record<string, unknown>)[part]
+  }
+  return typeof node === 'number' ? node : null
 }
 
 async function globalSetup(): Promise<void> {
@@ -29,31 +45,48 @@ async function globalSetup(): Promise<void> {
   const base = resolveBaseUrl()
   const target = readTarget()
   const api = resolveApiBaseUrl()
+  const probeSpec = (survey.pages.probe as ProbeSpec | null) ?? null
+  let total: number | null = null
 
-  // The backend has to already be running: cd backend; .\serve.ps1
-  const products = await probe(`${api.replace(/\/$/, '')}/products?per_page=1`)
-  if (!products.ok) {
-    throw new Error(
-      `The storefront API at ${api} is not answering (status ${products.status || 'unreachable'}).\n` +
-        'Start the Laravel backend first - this suite never launches it, because two servers\n' +
-        'on one port silently disagree about the configuration they started with:\n\n' +
-        '    cd backend\n    .\\serve.ps1\n',
-    )
+  if (probeSpec) {
+    // The backend has to already be running: the hint printed on failure is the project's own.
+    const result = await probe(`${api.replace(/\/$/, '')}${probeSpec.path}`)
+    if (!result.ok) {
+      throw new Error(
+        `The site API at ${api} is not answering (status ${result.status || 'unreachable'}).\n` +
+          'Start it first - this suite never launches it, because two servers\n' +
+          'on one port silently disagree about the configuration they started with:\n\n' +
+          `    ${survey.site.startHint}\n`,
+      )
+    }
+
+    total = pickValue(result.json, probeSpec.totalField) ?? 0
+    if (total < probeSpec.minTotal) {
+      throw new Error(
+        `The API answers but reports ${total} items at ${probeSpec.totalField} (${probeSpec.path}); the survey needs at least ${probeSpec.minTotal}.\n` +
+          `Seed the catalog (${survey.site.startHint}) or set pages.probe to null in survey.config.mjs.`,
+      )
+    }
+
+    process.env[envKey('PRODUCT_TOTAL')] = String(total)
   }
-
-  const total = products.json?.meta?.total ?? 0
-  if (total < 1) {
-    throw new Error(`The backend answers but the catalog is empty (${total} published products). Seed it: cd backend; php artisan migrate --seed`)
-  }
-
-  process.env.BSTORE_PRODUCT_TOTAL = String(total)
 
   // Labelled as the configured value, because a --workers flag on the command line wins.
-  console.log(`[browser] target=${target} base=${base} api=${api} products=${total} BSTORE_WORKERS=${workerCount()}`)
-  // The backend throttles /api/v1 at 60 requests/minute per IP, and every context in the run
+  console.log(
+    `[browser] target=${target} base=${base}` +
+      (probeSpec ? ` api=${api}${total === null ? '' : ` products=${total}`}` : ' api=none (pages.probe is off)') +
+      ` ${envKey('WORKERS')}=${workerCount()}`,
+  )
+  // The host throttles its API per IP, and every context in the run
   // shares one IP, so the suite paces itself against this number instead of earning 429s.
-  console.log(`[browser] api budget: ${apiBudget(workerCount())} requests/minute per worker (BSTORE_API_BUDGET overrides the shipped 60)`)
-  if (target !== 'custom') {
+  console.log(
+    limitPerMinute() > 0
+      ? `[browser] api budget: ${apiBudget(workerCount())} requests/minute per worker (${envKey('API_BUDGET')} overrides the configured ${limitPerMinute()})`
+      : '[browser] api budget: unlimited - budgets.rateLimitPerMinute is 0, so no pacing',
+  )
+  if (usesExternalOrigin()) {
+    console.log(`[browser] measuring site.origin ${base} as served - nothing is built or started`)
+  } else if (target !== 'custom') {
     console.log(`[browser] ${target === 'preview' ? 'building and serving vite preview' : 'using the vite dev server'} at ${base}`)
   }
   for (const warning of warnings) console.warn(`[browser] WARNING ${warning}`)

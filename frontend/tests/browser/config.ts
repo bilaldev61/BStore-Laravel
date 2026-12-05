@@ -1,7 +1,8 @@
 import process from 'node:process'
 import { defineConfig } from '@playwright/test'
+import survey from '../../survey.config.mjs'
 import { profiles } from './devices/profiles'
-import { resolveBaseUrl, workerCount, type Target } from './helpers/settings'
+import { envKey, resolveBaseUrl, usesExternalOrigin, workerCount, type Target } from './helpers/settings'
 
 /**
  * Config factory shared by playwright.config.ts (dev), playwright.preview.config.ts
@@ -17,9 +18,11 @@ import { resolveBaseUrl, workerCount, type Target } from './helpers/settings'
  */
 export function buildConfig(target: Target, options: { lighthouse?: boolean } = {}) {
   // Every helper reads the same value the entry config was asked for.
-  process.env.BSTORE_TARGET = target
-  if (options.lighthouse) process.env.BSTORE_LIGHTHOUSE = '1'
+  process.env[envKey('TARGET')] = target
+  if (options.lighthouse) process.env[envKey('LIGHTHOUSE')] = '1'
   const baseURL = resolveBaseUrl()
+  // An origin named in survey.config.mjs is served by somebody else, so this run starts nothing.
+  const external = usesExternalOrigin()
 
   return defineConfig({
     testDir: './tests/browser/journeys',
@@ -33,7 +36,7 @@ export function buildConfig(target: Target, options: { lighthouse?: boolean } = 
     expect: { timeout: 15_000 },
 
     // One worker by default (see workerCount): the backend is a single-threaded dev server.
-    // fullyParallel stays on so that opting into BSTORE_WORKERS>1 spreads by test rather than
+    // fullyParallel stays on so that opting into more workers spreads by test rather than
     // by file, which is what makes a multi-worker run finish in one pass.
     fullyParallel: true,
     workers: workerCount(),
@@ -60,17 +63,17 @@ export function buildConfig(target: Target, options: { lighthouse?: boolean } = 
       use: { ...profile.use, baseURL },
     })),
 
-    // target=custom means "something else is already serving this URL" - a staging
-    // deployment - so no local server is started or expected.
+    // target=custom, or a `site.origin` in survey.config.mjs, means "something else is already
+    // serving this URL" - a staging deployment, a local WordPress - so no local server is started.
     webServer:
-      target === 'custom'
+      external || target === 'custom'
         ? undefined
         : target === 'preview'
           ? {
               // Always rebuild: measuring a stale dist/ is how a regression hides. The
-              // strictPort in vite.config.ts makes a busy :4173 fail loudly instead of
-              // silently moving to another port.
-              command: 'npm run build && npm run preview',
+              // strictPort in vite.config.ts makes a busy port fail loudly instead of
+              // silently moving to another one.
+              command: survey.site.serve.preview,
               url: baseURL,
               reuseExistingServer: false,
               timeout: 300_000,
@@ -78,7 +81,7 @@ export function buildConfig(target: Target, options: { lighthouse?: boolean } = 
               stderr: 'pipe',
             }
           : {
-              command: 'npm run dev',
+              command: survey.site.serve.dev,
               url: baseURL,
               reuseExistingServer: true,
               timeout: 120_000,
